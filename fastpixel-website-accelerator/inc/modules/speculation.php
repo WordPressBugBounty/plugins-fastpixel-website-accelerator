@@ -1,23 +1,65 @@
 <?php
+/**
+ * Speculation Rules (browser prerender/prefetch) module.
+ *
+ * Injects a <script type="speculationrules"> block into the front-end footer so
+ * modern Chromium browsers will prerender or prefetch same-origin links, warming
+ * the FastPixel cache visually before the user clicks. Excludes wp-login,
+ * wp-admin, nonce-protected URLs, and asset directories (uploads/content/plugins/
+ * templates/stylesheets), plus rel=nofollow and .no-prerender links. Defers to
+ * the official "Speculation Rules" WordPress plugin: if SPECULATION_RULES_VERSION
+ * is defined, this module disables itself and clears its own option.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
+    /**
+     * FastPixel module that emits a Speculation Rules JSON block into wp_footer.
+     *
+     * Extends FASTPIXEL_Module and is self-instantiated at the bottom of the file.
+     * Settings come from the FASTPIXEL_Functions option store
+     * (fastpixel_speculation_rules, fastpixel_speculation_mode,
+     * fastpixel_speculation_eagerness) and are loaded on the WP init action so
+     * they are available after get_option() is safe to call.
+     *
+     * Hook registered on WP init:
+     *  - wp_footer -> add_speculation_rules() (only when enabled and the
+     *    Speculation Rules plugin is NOT active)
+     */
     class FASTPIXEL_Module_Speculation_Rules extends FASTPIXEL_Module
     {
 
+        /** @var bool Whether the module is enabled via fastpixel_speculation_rules option. */
         protected $enabled = false;
+        /** @var string Speculation mode key: 'prerender' or 'prefetch'. */
         protected $mode = 'prerender';
+        /** @var string Speculation eagerness: 'conservative'|'moderate'|'eager'|'immediate'. */
         protected $eagerness = 'moderate';
+        /** @var array<string,string> Base URL paths keyed by context name (home/site/uploads/content/plugins/template/stylesheet), used by prefix_path_pattern(). */
         protected $contexts = [];
 
 
+        /**
+         * Forwards to FASTPIXEL_Module::__construct(), which sets $enabled and runs init().
+         */
         public function __construct()
         {
             parent::__construct();
         }
 
+        /**
+         * Defers option-loading to WordPress' init action, then wires wp_footer output.
+         *
+         * If the official Speculation Rules plugin is present (constant
+         * SPECULATION_RULES_VERSION) FastPixel's own option is forced to false to
+         * avoid emitting duplicate <script type="speculationrules"> tags.
+         *
+         * @return void
+         */
         public function init()
         {
             add_action('init', function () {
@@ -39,6 +81,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
             });
         }
 
+        /**
+         * Prints the assembled Speculation Rules payload as an inline script tag.
+         *
+         * Called on wp_footer. Uses wp_print_inline_script_tag so the tag survives
+         * WordPress' script hardening and carries type="speculationrules".
+         *
+         * @return void
+         */
         public function add_speculation_rules()
         {
             wp_print_inline_script_tag(
@@ -47,7 +97,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
             );
         }
 
-        protected function get_settings(): array 
+        /**
+         * Builds the Speculation Rules array to be JSON-encoded into the footer tag.
+         *
+         * Assembles one rule scoped to same-site links, with excludes for wp-login,
+         * wp-admin, nonce URLs, asset directories, rel=nofollow, and (in prerender
+         * mode) the .no-prerender CSS class. Returns an empty array when the module
+         * is not enabled.
+         *
+         * @return array<string,array<int,array<string,mixed>>> Payload keyed by mode.
+         */
+        protected function get_settings(): array
         {
             if ($this->enabled == true) {
 
@@ -87,6 +147,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
             return [];
         }
 
+        /**
+         * Computes the site's base-path contexts used when prefixing URL patterns.
+         *
+         * Each entry is the URL path (with trailing slash) of a well-known WordPress
+         * location, backslash-escaped for use inside a URL pattern.
+         *
+         * @return array<string,string> Map of context name to escaped path prefix.
+         */
         protected function get_default_contexts(): array
         {
             return array(
@@ -100,6 +168,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
             );
         }
 
+        /**
+         * Builds the list of href_matches patterns the browser must NOT speculate on.
+         *
+         * Combines a fixed baseline (wp-login, wp-admin, nonce URLs, and the
+         * uploads/content/plugins/template/stylesheet directories) with paths
+         * contributed by the plsr_speculation_rules_href_exclude_paths filter (the
+         * same filter the third-party Speculation Rules plugin uses, so integrations
+         * such as WooCommerce that already hook into it work here too).
+         *
+         * @return string[] Deduplicated list of URL patterns to exclude.
+         */
         protected function get_excludes(): array
         {
             $default_excluded_paths = [];
@@ -131,6 +210,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
             return $excluded_paths;
         }
 
+        /**
+         * Prefixes a raw path pattern with the base path of a named context.
+         *
+         * If the context path contains :, ? or # (characters that would flip the URL
+         * pattern parser into another state) the prefix is wrapped in {} grouping
+         * braces. Any accidental duplicate context prefix on the incoming path is
+         * stripped first so the returned pattern is not doubled.
+         *
+         * @param string $path_pattern Raw path pattern (e.g. "/wp-login.php" or "/*").
+         * @param string $context      Context key (defaults to 'home'); unknown keys pass through unchanged.
+         * @return string Context-prefixed path pattern ready to be placed inside href_matches.
+         */
         protected function prefix_path_pattern(string $path_pattern, string $context = 'home'): string
         {
             if (!isset($this->contexts[$context])) {
@@ -158,6 +249,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Speculation_Rules')) {
 
         /**
          * Escapes a string for use in a URL pattern component.
+         *
+         * Backslash-escapes the URL Pattern reserved characters + * ? : { } ( ) and \
+         * so a literal path segment cannot accidentally be interpreted as a wildcard
+         * or group boundary.
+         *
+         * @param string $str Raw string to escape.
+         * @return string Escaped string safe to embed in a URL pattern.
          */
         protected function escape(string $str): string
         {

@@ -1,23 +1,72 @@
 <?php
+/**
+ * WooCommerce compatibility for cache exclusions and product-purge routines.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
+    /**
+     * Adds Woo-specific settings (exclude products / categories / tags),
+     * purges product/shop/homepage cache on stock or product changes, and
+     * excludes cart/checkout/account/thank-you/product-category/product-tag
+     * URLs from caching.
+     *
+     * Only instantiated on `plugins_loaded` when the `WooCommerce` class is
+     * loaded. Hooks:
+     *  - `woocommerce_thankyou` (priority 0) — flag the current request as
+     *    a thank-you page so it is bypassed.
+     *  - `woocommerce_product_set_stock`, `woocommerce_variation_set_stock`
+     *    — purge product / parent-product + shop + homepage.
+     *  - `wc_scheduled_sales` (priority 5 + 15) — capture affected product
+     *    ids before Woo processes them, then purge them after.
+     *  - `woocommerce_new_product`, `woocommerce_update_product`,
+     *    `woocommerce_delete_product` (admin only) — purge cache accordingly.
+     *  - `woocommerce_product_object_updated_props` — purge when props change.
+     *  - `fastpixel/post/trashed` — purge trashed products.
+     *  - `fastpixel/backend_functions/cache_status_display/excluded` (10 + 11)
+     *  - `fastpixel/settings_tab/init_settings` + `_save_options`
+     *  - `fastpixel/settings_tab/purge_all` — signal purge-all when the
+     *    "exclude all" checkboxes change.
+     *  - `fastpixel/settings_tab/disabled_post_types` — hide 'product' from
+     *    the exclusion picker.
+     *  - `fastpixel/admin_bar/purge_this_button_exclude` (15)
+     *  - `fastpixel/backend/purge/single/(post|term)/is_excluded` (10)
+     *  - `fastpixel/backend/posts_statuses/init/excluded_post_types`
+     *  - `fastpixel/is_cache_request_allowed/excluded[/post_types]` (frontend).
+     */
     class FASTPIXEL_WooCommerce_Compatibility {
+        /** @var FASTPIXEL_Functions Options accessor. */
         protected $functions;
+        /** @var bool `fastpixel_woocommerce_exclude_products` snapshot. */
         protected $exclude_all_products = false;
+        /** @var bool `fastpixel_woocommerce_exclude_categories` snapshot. */
         protected $exclude_all_categories = false;
+        /** @var bool `fastpixel_woocommerce_exclude_tags` snapshot. */
         protected $exclude_all_tags = false;
+        /** @var bool Whether the settings save should trigger a full purge. */
         protected $purge_all = false;
+        /** @var FASTPIXEL_Backend_Functions Shared helpers (form printers). */
         protected $be_functions;
 
+        /** @var int|false Cart page id. */
         protected $cart_page_id;
+        /** @var int|false Checkout page id. */
         protected $checkout_page_id;
+        /** @var int|false My-account page id. */
         protected $account_page_id;
+        /** @var bool True on the WooCommerce Thank You page (bypass cache). */
         protected $is_thanks_page = false;
+        /** @var int[] Product ids captured before Woo processes scheduled sales. */
         protected $scheduled_sale_product_ids = [];
 
+        /**
+         * Snapshot the Woo options and page ids, then register the many
+         * hooks described in the class docblock.
+         */
         public function __construct() {
             $this->functions              = FASTPIXEL_Functions::get_instance();
             $this->be_functions           = FASTPIXEL_Backend_Functions::get_instance();
@@ -63,6 +112,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             add_action('fastpixel/is_cache_request_allowed/excluded/post_types', [$this, 'check_product_type_is_excluded'], 10, 1);
         }
 
+        /**
+         * `woocommerce_new_product` / `woocommerce_update_product`
+         * callback: purge the product page and, when relevant, the shop
+         * page and homepage.
+         *
+         * @param int    $id
+         * @param object $product
+         * @return void
+         */
         public function purge_cache($id, $product): void
         {
             if (class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
@@ -82,6 +140,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             }
         }
 
+        /**
+         * `woocommerce_product_set_stock` / `woocommerce_variation_set_stock`
+         * callback: purge the product page (parent for variations) plus the
+         * shop page and homepage. Uses purge_cache_by_url() so it works even
+         * during frontend purchases when the current user lacks edit_post.
+         *
+         * @param object $product
+         * @return void
+         */
         public function purge_cache_on_stock_change($product): void
         {
             if (class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
@@ -105,6 +172,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             }
         }
 
+        /**
+         * `wc_scheduled_sales` (priority 5) callback: snapshot the product
+         * ids whose scheduled sale is starting or ending before WooCommerce
+         * clears their sale-date meta.
+         *
+         * @return void
+         */
         public function capture_scheduled_sale_products(): void
         {
             //capture product IDs before WooCommerce processes and clears their sale dates
@@ -114,6 +188,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             $this->scheduled_sale_product_ids = array_unique(array_merge($starting_sales, $ending_sales));
         }
 
+        /**
+         * `wc_scheduled_sales` (priority 15) callback: purge the cache for
+         * every product id captured by capture_scheduled_sale_products(),
+         * plus the shop page and homepage.
+         *
+         * @return void
+         */
         public function purge_cache_on_scheduled_sales(): void
         {
             if (empty($this->scheduled_sale_product_ids)) {
@@ -134,12 +215,28 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             $this->scheduled_sale_product_ids = [];
         }
 
+        /**
+         * `woocommerce_product_object_updated_props` callback: run
+         * purge_cache() whenever any product prop changes.
+         *
+         * @param object $product
+         * @param mixed  $propertie Ignored.
+         * @return void
+         */
         public function purge_cache_product_object_updated_props($product, $propertie) {
             if ($product) {
                 $this->purge_cache($product->get_id(), $product);
             }
         }
 
+        /**
+         * `woocommerce_delete_product` callback: delete every cached file
+         * for the removed product and re-cache the shop page.
+         *
+         * @param int    $id
+         * @param object $product
+         * @return void
+         */
         public function purge_cache_on_delete($id, $product): void
         {
             $url = new FASTPIXEL_Url( (int) $id);
@@ -153,6 +250,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             }
         }
 
+        /**
+         * `fastpixel/post/trashed` callback: remove the cached file for a
+         * trashed product (name un-trashified back to the original slug)
+         * and re-cache the shop page.
+         *
+         * @param int $id
+         * @return void
+         */
         public function purge_cache_on_trash($id): void
         {
             $post = get_post($id);
@@ -173,6 +278,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             }
         }
 
+        /**
+         * Register the three Woo exclusion options and their Settings API
+         * fields inside a dedicated "WooCommerce" section on the Pages tab.
+         *
+         * @return void
+         */
         protected function register_settings() {
             register_setting(FASTPIXEL_TEXTDOMAIN . '-settings', 'fastpixel_woocommerce_exclude_products', ['type' => 'string', 'sanitize_callback' => [$this, 'sanitize_fastpixel_woocommerce_exclude_products_cb']]);
             register_setting(FASTPIXEL_TEXTDOMAIN . '-settings', 'fastpixel_woocommerce_exclude_categories', ['type' => 'string', 'sanitize_callback' => [$this, 'sanitize_fastpixel_woocommerce_exclude_categories_cb']]);
@@ -227,6 +338,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             );
         }
 
+        /**
+         * Render the "Exclude All Products" checkbox.
+         *
+         * @param array $args
+         * @return void
+         */
         public function fastpixel_woocommerce_exclude_products_callback($args) {
             // Get the value of the setting we've registered with register_setting()
             $exclude_products = $this->functions->get_option('fastpixel_woocommerce_exclude_products');
@@ -238,6 +355,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             ], true);
         }
 
+        /**
+         * Render the "Exclude All Categories" checkbox.
+         *
+         * @param array $args
+         * @return void
+         */
         public function fastpixel_woocommerce_exclude_categories_callback($args) {
             // Get the value of the setting we've registered with register_setting()
             $exclude_categories = $this->functions->get_option('fastpixel_woocommerce_exclude_categories');
@@ -249,6 +372,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             ], true);
         }
 
+        /**
+         * Render the "Exclude All Tags" checkbox.
+         *
+         * @param array $args
+         * @return void
+         */
         public function fastpixel_woocommerce_exclude_tags_callback($args)
         {
             // Get the value of the setting we've registered with register_setting()
@@ -261,6 +390,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             ], true);
         }
 
+        /**
+         * Persist the three Woo exclusion options from a validated POST.
+         *
+         * @return false|null False when the request cannot be validated.
+         */
         public function save_options()
         {
             if (sanitize_text_field($_SERVER['REQUEST_METHOD']) !== 'POST' || (defined('DOING_AJAX') && DOING_AJAX) ||
@@ -277,6 +411,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             $this->functions->update_option('fastpixel_woocommerce_exclude_tags', (bool) $fastpixel_woocommerce_exclude_tags);
         }
 
+        /**
+         * `fastpixel/is_cache_request_allowed/excluded` callback: exclude
+         * cart/checkout/order-received/my-account URLs (and the thank-you
+         * page) from being cached on the frontend.
+         *
+         * @param bool          $status
+         * @param FASTPIXEL_Url $url
+         * @return bool
+         */
         //function to check if woocommerce cart/checkout/product/category/tag is excluded
         public function check_is_excluded($status, $url)
         {
@@ -328,6 +471,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return false;
         }
 
+        /**
+         * `fastpixel/backend_functions/cache_status_display/excluded`
+         * callback (priority 10): mark product rows as excluded when
+         * exclude-all-products is on, and cart/checkout/my-account pages
+         * as excluded.
+         *
+         * @param bool  $status
+         * @param array $args
+         * @return bool
+         */
         public function status_page_check_products_excluded($status, $args) {
             if ($status) {
                 return $status;
@@ -350,6 +503,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $status;
         }
 
+        /**
+         * `fastpixel/backend_functions/cache_status_display/excluded`
+         * callback (priority 11): mark product_cat/product_tag term rows
+         * as excluded when the matching "exclude all" toggle is on.
+         *
+         * @param bool  $status
+         * @param array $args
+         * @return bool
+         */
         public function status_page_check_taxonomies_excluded($status, $args)
         {
             if ($status) {
@@ -366,6 +528,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $status;
         }
 
+        /**
+         * `fastpixel/backend/posts_statuses/init/excluded_post_types` /
+         * `fastpixel/is_cache_request_allowed/excluded/post_types`
+         * callback: add 'product' to the excluded post types when the
+         * global toggle is on.
+         *
+         * @param string[] $post_types
+         * @return string[]
+         */
         public function check_product_type_is_excluded($post_types) {
             if ($this->exclude_all_products) {
                 $post_types[] = 'product';
@@ -373,6 +544,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $post_types;
         }
 
+        /**
+         * @param bool          $status
+         * @param FASTPIXEL_Url $url
+         * @return bool True when the current request is a product_cat
+         *              archive and exclude-all-categories is on.
+         */
         protected function check_product_category_is_excluded($status, $url)
         {
             if ($status) {
@@ -384,6 +561,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $status;
         }
 
+        /**
+         * @param bool          $status
+         * @param FASTPIXEL_Url $url
+         * @return bool True when the current request is a product_tag
+         *              archive and exclude-all-tags is on.
+         */
         protected function check_product_tag_is_excluded($status, $url)
         {
             if ($status) {
@@ -395,6 +578,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $status;
         }
 
+        /**
+         * `fastpixel/admin_bar/purge_this_button_exclude` callback:
+         * exclude the admin-bar single-purge button on products / Woo
+         * taxonomies when the matching global toggle is on.
+         *
+         * @param bool  $status
+         * @param array $args
+         * @return bool
+         */
         public function admin_bar_purge_this_button_exclude($status, $args) {
             if ($status) {
                 return $status;
@@ -415,6 +607,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return false;
         }
 
+        /**
+         * Flip $purge_all when exclude-all-products changes so the global
+         * settings save triggers a full cache purge.
+         *
+         * @param mixed $value
+         * @return mixed
+         */
         public function sanitize_fastpixel_woocommerce_exclude_products_cb($value) {
             $old_value = $this->functions->get_option('fastpixel_woocommerce_exclude_products');
             if ($value != $old_value) {
@@ -423,6 +622,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $value;
         }
 
+        /**
+         * Flip $purge_all when exclude-all-categories changes.
+         *
+         * @param mixed $value
+         * @return mixed
+         */
         public function sanitize_fastpixel_woocommerce_exclude_categories_cb($value)
         {
             $old_value = $this->functions->get_option('fastpixel_woocommerce_exclude_categories');
@@ -432,6 +637,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $value;
         }
 
+        /**
+         * Flip $purge_all when exclude-all-tags changes.
+         *
+         * @param mixed $value
+         * @return mixed
+         */
         public function sanitize_fastpixel_woocommerce_exclude_tags_cb($value)
         {
             $old_value = $this->functions->get_option('fastpixel_woocommerce_exclude_tags');
@@ -441,6 +652,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $value;
         }
 
+        /**
+         * `fastpixel/settings_tab/purge_all` callback that ORs the local
+         * $purge_all flag into the aggregated purge-all decision.
+         *
+         * @param bool $status
+         * @return bool
+         */
         public function get_purge_all_status($status) {
             if ($status == true) {
                 return $status;
@@ -448,11 +666,28 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $this->purge_all;
         }
 
+        /**
+         * `fastpixel/settings_tab/disabled_post_types` callback: hide
+         * 'product' from the Post Type Exclusions picker (it is managed by
+         * the dedicated Woo checkbox instead).
+         *
+         * @param string[] $post_types
+         * @return string[]
+         */
         public function backend_remove_from_post_types_selector($post_types) {
             $post_types[] = 'product';
             return $post_types;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/post/is_excluded` callback:
+         * flag products as excluded when the global toggle is on, and
+         * cart/checkout/my-account pages as always excluded.
+         *
+         * @param bool  $status
+         * @param array $args
+         * @return bool
+         */
         public function backend_purge_post_check_is_excluded($status, $args) {
             if ($status) {
                 return $status;
@@ -471,6 +706,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_WooCommerce_Compatibility')) {
             return $status;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/term/is_excluded` callback: flag
+         * product_cat / product_tag rows as excluded when the matching
+         * "exclude all" toggle is on.
+         *
+         * @param bool  $status
+         * @param array $args
+         * @return bool
+         */
         public function backend_purge_term_check_is_excluded($status, $args)
         {
             if ($status) {

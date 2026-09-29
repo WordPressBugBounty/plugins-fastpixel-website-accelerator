@@ -1,21 +1,65 @@
 <?php
+/**
+ * Post-type source for the cache-status admin table.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
+    /**
+     * Provides the "posts" type in the cache-status table: the post-type
+     * <optgroup>, the paginated per-post list with cached/excluded/queued
+     * badges, the row actions (Preview/Edit/Cache Now/Purge/Exclude/Delete
+     * cached files), the AJAX status refresh payload, and the exclusion
+     * hooks that keep private/password-protected posts out of the cache.
+     *
+     * Self-instantiates at require time (bottom of file). Hooks:
+     *  - `admin_init` — capture the current public post types, generate a
+     *    fresh `cache_status_nonce`, load the `fastpixel_excluded_post_types`
+     *    option.
+     *  - `fastpixel/status_page/options` (10) — add_option()
+     *  - `fastpixel/status_page/default_post_type` (10) — default_post_type()
+     *  - `fastpixel/status_page/selected_post_type` (10) — selected()
+     *  - `fastpixel/status_page/get_statuses` (10) — status_page_get_statuses()
+     *  - `fastpixel/backend_functions/cache_status_display/excluded` (10)
+     *  - `fastpixel/admin_bar/purge_this_button_exclude` (10)
+     *  - `fastpixel/backend/purge/single/object` (10)
+     *  - `fastpixel/backend/purge/single/reset_type` (10)
+     *  - `fastpixel/backend/purge/single/permalink` (10) and its bulk twin
+     *  - `fastpixel/backend/purge/single/title` (10)
+     *  - `fastpixel/backend/purge/single/post/is_excluded` (10)
+     *  - `fastpixel/backend/bulk/type` (10)
+     *  - `fastpixel/backend/delete/single/permalink` (10)
+     *  - `admin_enqueue_scripts` (via selected()) — localize the JS
+     *    `fastpixel_backend_status` variable.
+     */
     class FASTPIXEL_Post_Types_Statuses {
 
+        /** @var string Type label used by the shared filter dispatch. */
         protected $type = 'posts';
+        /** @var FASTPIXEL_Backend_Functions Shared helpers. */
         protected $be_functions;
+        /** @var FASTPIXEL_Functions Options accessor. */
         protected $functions;
+        /** @var array<string,\WP_Post_Type> Public post types keyed by name. */
         protected $post_types = [];
+        /** @var int Total row count of the current selected-type query. */
         protected $total_items = 1;
+        /** @var int Total page count of the current selected-type query. */
         protected $total_pages = 1;
+        /** @var string Cached `cache_status_nonce`. */
         protected $nonce;
+        /** @var string Currently active post-type slug on the status page. */
         protected $selected_post_type;
+        /** @var string[] Post-type slugs excluded from cache (filtered). */
         protected $excluded_post_types = [];
 
+        /**
+         * Register every filter this class participates in.
+         */
         public function __construct() {
             $this->functions = FASTPIXEL_Functions::get_instance();
             $this->be_functions = FASTPIXEL_Backend_Functions::get_instance();
@@ -47,13 +91,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             add_filter('fastpixel/backend/delete/single/permalink', [$this, 'backend_single_permalink'], 10, 2);
         }
 
-        public function default_post_type($post_type) { 
+        /**
+         * @param string $post_type
+         * @return string Falls back to 'page' when empty.
+         */
+        public function default_post_type($post_type) {
             if (empty($post_type)) {
                 return 'page';
             }
             return $post_type;
         }
 
+        /**
+         * `fastpixel/status_page/selected_post_type` action: activate this
+         * source for the given post type by registering its list/render
+         * filters and localizing the JS status object.
+         *
+         * @param string $post_type
+         * @return false|null False when the type is not one we handle.
+         */
         public function selected($post_type) {
             //no need to fire actions if selected post type is not handled by this class
             if (!in_array($post_type, array_keys($this->post_types))) {
@@ -82,10 +138,23 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             });
         }
 
+        /**
+         * @param int $posts_per_page
+         * @return int Passes the value through unchanged.
+         */
         public function posts_per_page($posts_per_page) {
             return $posts_per_page;
         }
 
+        /**
+         * `fastpixel/status_page/options` callback: append the "Post Types"
+         * <optgroup> to the selector, skipping the `attachment` type and
+         * any post type that is not public.
+         *
+         * @param string $options  Existing options markup.
+         * @param string $selected Currently selected post-type slug.
+         * @return string
+         */
         public function add_option($options, $selected) {
             $opts = '<optgroup label="Post Types">';
             foreach ($this->post_types as $ptype) {
@@ -100,6 +169,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $options . $opts;
         }
 
+        /**
+         * `fastpixel/status_page/posts_list` callback: paginate the current
+         * post type via WP_Query, optionally attaching a posts_search
+         * filter that also matches on `post_name` when the user pastes a
+         * slug into the search box. Appends the "Homepage" pseudo-row when
+         * showing the "page" list without a custom static home.
+         *
+         * @param array $posts_list Existing rows.
+         * @param array $args       Query args (post_type, s, current_page, ...).
+         * @return array
+         */
         public function get_posts_list($posts_list, $args) {
             $args['post_status'] = ['publish'];
             $search_filter = null;
@@ -172,23 +252,43 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $posts_list;
         }
 
+        /**
+         * @param bool $display
+         * @return bool Always true — post types support the search box.
+         */
         public function display_search($display) {
             return true;
         }
 
+        /** @return int */
         public function total_items($total_items)
         {
             return $this->total_items;
         }
 
+        /** @return int */
         public function total_pages($total_pages) {
             return $this->total_pages;
         }
 
+        /**
+         * `fastpixel/status_page/column_url` passthrough.
+         *
+         * @return string
+         */
         public function column_url($text, $item) {
             return $text;
         }
 
+        /**
+         * `fastpixel/status_page/row_actions` callback: build the
+         * Preview/Edit/Cache Now (or Purge)/Toggle exclusion/Delete cached
+         * links for a single row.
+         *
+         * @param array $actions
+         * @param array $item Row data.
+         * @return array
+         */
         public function row_actions($actions, $item) {
             //setting links
             $link = get_permalink($item['ID']);
@@ -252,6 +352,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $actions;
         }
 
+        /**
+         * `fastpixel/status_page/search/post_type_name` callback: expose
+         * the human label for the current post type to the search UI.
+         *
+         * @param string $default
+         * @param string $post_type
+         * @return string
+         */
         public function search_post_type_name($default, $post_type) {
             if (in_array($post_type, array_keys($this->post_types))) {
                 return $this->post_types[$post_type]->labels->name;
@@ -259,6 +367,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $default;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/object` callback: return the
+         * WP_Post that the FastPixel backend purge routines should operate
+         * on, when this class handles the request.
+         *
+         * @param mixed $object Existing resolved object (short-circuit).
+         * @param array $args   Purge args (id, type, ...).
+         * @return \WP_Post|false
+         */
         //purge action for post types
         public function backend_purge_single_object($object = false, $args = []) {
             //if object is already set, return it
@@ -272,6 +389,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return get_post($args['id']);
         }
 
+        /**
+         * `fastpixel/backend/purge/single/permalink` (+ delete twin)
+         * callback: resolve the permalink from the id (or 'homepage'
+         * sentinel) when the request targets a public post type.
+         *
+         * @param string $permalink_to_reset
+         * @param array  $args
+         * @return string
+         */
         public function backend_single_permalink($permalink_to_reset, $args)
         {
             if (!empty($args['type']) && $args['type'] == $this->type) {
@@ -286,6 +412,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $permalink_to_reset;
         }
 
+        /**
+         * `fastpixel/backend/bulk/purge_single` callback: bulk twin of
+         * backend_single_permalink().
+         *
+         * @param string $permalink_to_reset
+         * @param array  $args
+         * @return string
+         */
         public function backend_bulk_single_permalink($permalink_to_reset, $args)
         {
             if (in_array($args['selected_of_type'], array_keys($this->post_types))) {
@@ -295,6 +429,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $permalink_to_reset;
         }
 
+        /**
+         * `fastpixel/backend/bulk/type` callback: label the current bulk
+         * operation as "posts" when the selected type is a public post type.
+         *
+         * @param string $type Existing type label.
+         * @param array  $args
+         * @return string
+         */
         public function backend_bulk_statuses_type($type, $args)
         {
             if (!empty($type)) {
@@ -306,6 +448,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $type;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/title` callback: format the
+         * "Post 'foo'" title used in the success/error flash notice for
+         * the current purge.
+         *
+         * @param string $post_title Existing title.
+         * @param array  $args
+         * @return string
+         */
         public function backend_ajax_purge_single_post_title($post_title, $args)
         {
             if (!empty($args['type']) && $args['type'] == $this->type) {
@@ -327,6 +478,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $post_title;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/reset_type` callback: return
+         * whether the purge should be dispatched as an id- or url-based
+         * reset for the current row.
+         *
+         * @param string $type
+         * @param array  $args
+         * @return string 'id' or 'url'.
+         */
         public function backend_cache_reset_type($type, $args) {
             if (!empty($args['type']) && $args['type'] == $this->type) {
                 if (!empty($args['selected_of_type']) && in_array($args['selected_of_type'], array_keys($this->post_types))) {
@@ -340,6 +500,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $type;
         }
 
+        /**
+         * `fastpixel/backend/bulk/reset_type` callback: bulk twin of
+         * backend_cache_reset_type().
+         *
+         * @param string $type
+         * @param array  $args
+         * @return string
+         */
         public function backend_bulk_cache_reset_type($type, $args)
         {
             if (!empty($args['selected_of_type']) && in_array($args['selected_of_type'], array_keys($this->post_types))) {
@@ -349,6 +517,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $type;
         }
 
+        /**
+         * `fastpixel/backend/bulk/post_type_name` callback: format the
+         * lower-cased singular/plural post-type label used in the bulk
+         * success/error notice.
+         *
+         * @param string $name
+         * @param array  $args {@type int $count Selected count}
+         * @return string
+         */
         public function backend_post_type_name($name, $args) {
             if (in_array($args['selected_of_type'], array_keys($this->post_types))) {
                 foreach ($this->post_types as $post_type) {
@@ -367,6 +544,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $name;
         }
 
+        /**
+         * `fastpixel/backend_functions/cache_status_display/excluded`,
+         * `fastpixel/admin_bar/purge_this_button_exclude` and
+         * `fastpixel/backend/purge/single/post/is_excluded` shared callback:
+         * flag the post as excluded when its post type is on the excluded
+         * list, when the post is password-protected, or when it is private.
+         *
+         * @param bool  $status
+         * @param array $data
+         * @return bool
+         */
         public function check_post_is_excluded($status, $data) {
             //first we need to check if it is aleady excluded
             if ($status) {
@@ -393,6 +581,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $status;
         }
 
+        /**
+         * `fastpixel/status_page/get_statuses` callback used by the AJAX
+         * status refresh: rebuild the cache-status widget for every id in
+         * the payload.
+         *
+         * @param array $items
+         * @param array $args
+         * @return array Keyed by post id.
+         */
         public function status_page_get_statuses($items, $args) {
             if ($args['type'] == $this->type) {
                 if (in_array($args['selected_of_type'], array_keys($this->post_types))) {
@@ -415,6 +612,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Post_Types_Statuses')) {
             return $items;
         }
 
+        /**
+         * @param string $url
+         * @return bool Whether the URL's normalized path is listed in the
+         *              `fastpixel_exclusions` option.
+         */
         protected function is_url_excluded_via_option($url)
         {
             $path = '';

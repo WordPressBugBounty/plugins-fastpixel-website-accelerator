@@ -1,20 +1,58 @@
 <?php
+/**
+ * Excludes the current request from cache serving/generation based on the
+ * visitor User-Agent header.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
+    /**
+     * User-Agent based cache exclusion rule.
+     *
+     * Compares HTTP_USER_AGENT against two internal registers and the
+     * user-editable "fastpixel_user_agent_exclusions" option:
+     *  - $safelist_user_agents: performance auditors that must ALWAYS receive
+     *    the optimized cache (Lighthouse/PSI, GTmetrix, Pingdom, WebPageTest).
+     *    A safelist hit short-circuits the check and returns false regardless
+     *    of any exclusion entry.
+     *  - $default_user_agents: crawlers, AI scrapers, SEO bots, social
+     *    unfurlers and uptime probes that bypass optimization out of the box.
+     *  - The stored option value, one entry per line, appended to the
+     *    default list at match time. Entries containing "*" are treated as
+     *    wildcards; entries without "*" match as case-insensitive substrings.
+     *
+     * Singleton via get_instance(); constructor also assigns self::$instance.
+     * The fastpixel/rest-api/excluded filter is intentionally NOT hooked
+     * because during the optimizer callback the User-Agent belongs to the
+     * service and not to the original visitor (see constructor comment).
+     *
+     * Hooks registered:
+     *  - fastpixel/init/excluded                    (priority 11)
+     *  - fastpixel/is_cache_request_allowed/excluded (priority 11)
+     *
+     * The file self-instantiates a single instance at the bottom on include.
+     */
     class FASTPIXEL_Excluded_By_User_Agent
     {
+        /** @var bool When true, debug messages are emitted via FASTPIXEL_Debug. */
         protected $debug = false;
+        /** @var self|null Shared singleton instance. */
         public static $instance;
+        /** @var FASTPIXEL_Functions Helper wrapper around WordPress option / sanitization APIs. */
         protected $functions;
+        /** @var FASTPIXEL_Config_Model Cache-friendly option store used before WP is loaded. */
         protected $config;
         /**
          * Performance / scoring tools that must ALWAYS be served the optimized cache so their
          * measurements reflect the optimized page. They take precedence over every exclusion
          * entry below - default or user-defined - so they can never be accidentally bypassed.
          * Matched case-insensitively as a substring of the visitor User-Agent header.
+         *
+         * @var string[]
          */
         protected $safelist_user_agents = [
             'Lighthouse',  //Google PageSpeed Insights & Lighthouse (User-Agent contains "Chrome-Lighthouse")
@@ -29,6 +67,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
          * case-insensitively against the visitor User-Agent header (substring match, or the
          * * character may be used as a wildcard). This list is intentionally NOT shown in the
          * plugin UI - users extend it through the "User-agent Exclusions" field.
+         *
+         * @var string[]
          */
         protected $default_user_agents = [
             //Search engine crawlers - index content server-side, no benefit from front-end optimization
@@ -93,6 +133,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
             'Site24x7',
         ];
 
+        /**
+         * Wires the exclusion filters and captures the singleton reference.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -110,6 +153,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
             add_filter('fastpixel/is_cache_request_allowed/excluded', [$this, 'is_excluded'], 11, 2);
         }
 
+        /**
+         * Returns the shared singleton instance, creating it if needed.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -118,6 +166,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
             return self::$instance;
         }
 
+        /**
+         * Filter callback that decides whether the current request must
+         * bypass the cache based on the visitor User-Agent.
+         *
+         * Order of evaluation:
+         *  1. Pass through the incoming $excluded when already true.
+         *  2. Skip when no User-Agent header is present.
+         *  3. Return false immediately when the User-Agent matches any
+         *     $safelist_user_agents entry (auditors are always cached).
+         *  4. Iterate the merged default + user-defined exclusion list;
+         *     entries containing "*" are compiled to a case-insensitive
+         *     regex, other entries fall back to a case-insensitive
+         *     substring compare via stripos().
+         *
+         * @param bool          $excluded Current exclusion status; short-circuits when already true.
+         * @param FASTPIXEL_Url $url      URL wrapper for the current request (unused).
+         * @return bool True when the User-Agent triggers an exclusion, false otherwise.
+         */
         public function is_excluded($excluded, $url)
         {
             if ($excluded == true) {
@@ -166,6 +232,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
             return false;
         }
 
+        /**
+         * Merges the built-in $default_user_agents list with entries stored
+         * in the "fastpixel_user_agent_exclusions" option (one entry per
+         * line). Falls back to FASTPIXEL_Config_Model when WordPress is not
+         * yet loaded.
+         *
+         * @return string[] Ordered list of User-Agent patterns/substrings.
+         */
         protected function get_excluded_user_agents(): array
         {
             if (function_exists('get_option')) {

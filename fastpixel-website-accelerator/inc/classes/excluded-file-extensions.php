@@ -1,15 +1,50 @@
 <?php
+/**
+ * Excludes static-asset requests from the page cache pipeline based on file
+ * extension (images, documents, fonts, CSS/JS, archives, audio/video, ...).
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_File_Extensions')) {
+    /**
+     * File extension based cache exclusion rule.
+     *
+     * Extracts the extension from the request URL basename with pathinfo()
+     * and returns true when the extension matches the hard-coded
+     * $excluded_file_extensions list. Extension matching is case-sensitive
+     * (pathinfo() returns the literal suffix as it appears in the URL) and
+     * only the final component after the last dot is considered.
+     *
+     * Singleton via get_instance(); constructor also assigns self::$instance.
+     *
+     * Hooks registered:
+     *  - fastpixel/init/excluded                    (priority 10)
+     *  - fastpixel/is_cache_request_allowed/excluded (priority 10)
+     *  - fastpixel/rest-api/excluded                (priority 10)
+     *
+     * The file self-instantiates a single instance at the bottom on include.
+     */
     class FASTPIXEL_Excluded_File_Extensions
     {
+        /** @var bool When true, debug messages are emitted via FASTPIXEL_Debug. */
         protected $debug = false;
+        /** @var self|null Shared singleton instance. */
         public static $instance;
+        /** @var FASTPIXEL_Functions Helper wrapper around WordPress option / sanitization APIs. */
         protected $functions;
+        /** @var FASTPIXEL_Config_Model Cache-friendly option store used before WP is loaded. */
         protected $config;
+        /**
+         * Extensions treated as static assets and therefore always excluded
+         * from the page-cache pipeline. Grouped into images, documents,
+         * fonts, styles, javascript, archives, audio/video and misc.
+         *
+         * @var string[]
+         */
         protected $excluded_file_extensions = [
             //images
             'svg',
@@ -69,6 +104,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_File_Extensions')) {
             'map'
         ];
 
+        /**
+         * Registers the exclusion filters and captures the singleton reference.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -80,6 +118,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_File_Extensions')) {
             add_filter('fastpixel/rest-api/excluded', [$this, 'is_excluded'], 10, 2);
         }
 
+        /**
+         * Returns the shared singleton instance, creating it if needed.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -88,6 +131,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_File_Extensions')) {
             return self::$instance;
         }
 
+        /**
+         * Filter callback that returns true when the URL basename has an
+         * extension listed in $excluded_file_extensions.
+         *
+         * @param bool          $excluded Current exclusion status; short-circuits when already true.
+         * @param FASTPIXEL_Url $url      URL wrapper for the current request.
+         * @return bool True when the request targets a listed static asset extension.
+         */
         public function is_excluded($excluded, $url) {
             if ($excluded == true) {
                 return $excluded;

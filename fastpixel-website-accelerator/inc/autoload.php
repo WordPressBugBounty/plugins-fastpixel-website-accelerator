@@ -1,4 +1,19 @@
 <?php
+/**
+ * FastPixel plugin include/autoloader bootstrap.
+ *
+ * Loads the plugin text domain, requires the Composer vendor autoloader if present,
+ * then hand-loads the core FASTPIXEL_* classes (debug, url, functions, config-model,
+ * cache, plugin) in dependency order. The rest-api.php file is deferred to the
+ * rest_api_init hook because it is only needed to register REST routes and
+ * rest_api_init does not fire when permalinks are set to 'Plain'.
+ * Finally delegates to inc/backend/autoload.php for admin-side classes.
+ *
+ * Side effect: each required inc/*.php file self-instantiates its class at the end,
+ * so requiring this file effectively boots the plugin.
+ *
+ * @package FASTPIXEL
+ */
 defined('ABSPATH') || exit;
 add_action('init', function () {
     load_plugin_textdomain('fastpixel-website-accelerator', false, plugin_basename(FASTPIXEL_PLUGIN_DIR) . DIRECTORY_SEPARATOR . 'languages');

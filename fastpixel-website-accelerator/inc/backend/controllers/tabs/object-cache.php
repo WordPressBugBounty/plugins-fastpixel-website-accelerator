@@ -1,4 +1,9 @@
 <?php
+/**
+ * Object Cache settings tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
@@ -10,12 +15,38 @@ if (defined('WP_CONTENT_DIR') && realpath(__FILE__) === realpath(WP_CONTENT_DIR 
 }
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
+    /**
+     * "Object Cache" tab (slug `object-cache`).
+     *
+     * Manages the Redis/Memcached-backed object cache: connection details
+     * (host/port/user/pass/db-id/persistent), advanced options (default
+     * lifetime, global groups, do-not-cache groups, cache wp-admin, store
+     * transients) and the persisted connection verification state.
+     *
+     * Self-instantiates at require time. Hooks:
+     *  - `fastpixel/tabs/loaded` (priority 98) — save handler.
+     *  - `admin_footer` — inlines the JavaScript that drives the connection
+     *    test button and the method-selector UI (talks to the AJAX action
+     *    `fastpixel_object_cache_test_connection` registered by
+     *    controllers/actions.php).
+     *
+     * External I/O: on save, invokes the Redis/Memcached PHP extensions to
+     * verify the credentials before persisting the "connection verified"
+     * flags. Does not talk to the FastPixel API.
+     */
     class FASTPIXEL_Tab_Object_Cache extends FASTPIXEL_UI_Tab
     {
+        /** @var string Display name (localized in constructor). */
         protected $name = 'Object Cache';
+        /** @var string Tab slug used in URLs. */
         protected $slug = 'object-cache';
+        /** @var float Sort order (slots between Pages and CSS). */
         protected $order = 4.25;
 
+        /**
+         * Localize the label, hook the save handler and inject the footer
+         * script that powers the connection-test UI.
+         */
         public function __construct() {
             parent::__construct();
             $this->name = esc_html__('Object Cache', 'fastpixel-website-accelerator');
@@ -23,6 +54,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             add_action('admin_footer', [$this, 'print_object_cache_toggle_script']);
         }
 
+        /**
+         * Register every object-cache option and a single monolithic field
+         * callback that renders the whole tab layout.
+         *
+         * @return void
+         */
         public function settings() {
             if (!$this->check_capabilities()) {
                 return;
@@ -62,6 +99,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             );
         }
 
+        /**
+         * Render the entire Object Cache tab UI: method selector, connection
+         * details, advanced settings, connection-test button, and the docs
+         * tooltip links.
+         *
+         * @param array $args Settings API args (unused).
+         * @return void
+         */
         public function field_object_cache_cb($args) {
             $this->initialize_object_cache_defaults();
             $method  = $this->normalize_object_cache_method($this->functions->get_option('fastpixel_object_cache_method', 'disabled'));
@@ -95,7 +140,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             $required_mark_html = $show_required_mark
                 ? ' <span class="fastpixel-required-mark" title="' . esc_attr__('Required', 'fastpixel-website-accelerator') . '">!</span>'
                 : '';
-            $object_cache_docs_url = 'https://fastpixel.io/docs/fastpixel-object-cache/';
+            $object_cache_docs_url = FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/fastpixel-object-cache/', 'plugin_settings');
             ?>
 
             <div class="fastpixel-object-cache-layout">
@@ -304,6 +349,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             <?php
         }
 
+        /**
+         * Persist every object-cache option from a validated POST, then
+         * verify the connection and fire the
+         * `fastpixel/objectcache/after_save` action so downstream code
+         * (e.g. drop-in installer) can react. Shows a warning notice when
+         * saving with a failing connection.
+         *
+         * @return void
+         */
         public function save_options() {
             if (sanitize_text_field($_SERVER['REQUEST_METHOD']) !== 'POST' || (defined('DOING_AJAX') && DOING_AJAX) ||
                 check_admin_referer('fastpixel-settings', 'fastpixel-nonce') == false ||
@@ -345,7 +399,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
 
             $store_transients = isset($_POST['fastpixel_object_cache_store_transients']) ? 1 : 0;
             $this->functions->update_option('fastpixel_object_cache_store_transients', $store_transients);
-            $this->functions->update_option('fastpixel_object_cache_safe_mode', 0);
 
             $object_cache_data = [
                 'enabled' => (bool) $object_cache_enabled,
@@ -360,8 +413,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
                 'do_not_cache' => $this->functions->get_option('fastpixel_object_cache_do_not_cache'),
                 'persistent' => (bool)$persistent,
                 'cache_wp_admin' => (bool)$cache_wp_admin,
-                'store_transients' => (bool)$store_transients,
-                'safe_mode' => false
+                'store_transients' => (bool)$store_transients
             ];
 
             $connection_status = $this->persist_object_cache_connection_status($object_cache_data);
@@ -386,6 +438,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             do_action('fastpixel/objectcache/after_save', $object_cache_data);
         }
 
+        /**
+         * Test the current settings against Redis/Memcached and persist the
+         * three connection-verified* options.
+         *
+         * @param array $settings Effective settings to test against.
+         * @return array{verified:bool,method:string,message:string}
+         */
         protected function persist_object_cache_connection_status(array $settings) {
             $method = $this->normalize_object_cache_method($settings['method'] ?? 'disabled');
             $verified = false;
@@ -413,6 +472,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             ];
         }
 
+        /**
+         * Render a single status row (label + colored badge).
+         *
+         * @param string $label Row label.
+         * @param bool   $ok    Whether the check passed.
+         * @param string $value Text shown in the badge.
+         * @param string $state 'passed', 'failed' or 'skipped'.
+         * @return void
+         */
         protected function print_object_cache_status_row($label, $ok, $value, $state = 'failed') {
             $status_class = 'is-negative';
             if ($state === 'skipped') {
@@ -428,6 +496,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             <?php
         }
 
+        /**
+         * Compute the three-row status matrix (Redis ext / Memcached ext /
+         * connection test) shown at the top of the object-cache view.
+         *
+         * @param array $settings Effective settings to test against.
+         * @return array Keyed by 'redis_extension', 'memcached_extension',
+         *               'connection_test'.
+         */
         protected function get_object_cache_status(array $settings) {
             $redis_enabled = class_exists('Redis');
             $memcached_enabled = class_exists('Memcached');
@@ -484,6 +560,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return $status;
         }
 
+        /**
+         * Try to open a Redis connection with the supplied settings,
+         * authenticate, select the requested DB and PING it. Uses `@` to
+         * suppress warnings so return values drive the diagnostic result.
+         *
+         * @param array $settings Connection settings.
+         * @return array{ok:bool,message:string}
+         */
         protected function test_redis_connection(array $settings) {
             if (!class_exists('Redis')) {
                 return [
@@ -585,6 +669,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             }
         }
 
+        /**
+         * Try to open a Memcached connection with the supplied settings,
+         * optionally set SASL credentials, add the server and verify at
+         * least one non-placeholder version string.
+         *
+         * @param array $settings Connection settings.
+         * @return array{ok:bool,message:string}
+         */
         protected function test_memcached_connection(array $settings) {
             if (!class_exists('Memcached')) {
                 return [
@@ -680,6 +772,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             }
         }
 
+        /**
+         * On first render, seed the default global-groups list, do-not-cache
+         * groups list and default lifetime so the settings never start blank.
+         * Guarded by `fastpixel_object_cache_defaults_initialized`.
+         *
+         * @return void
+         */
         protected function initialize_object_cache_defaults() {
             $defaults_initialized = (int) $this->functions->get_option('fastpixel_object_cache_defaults_initialized', 0);
             if ($defaults_initialized === 1) {
@@ -704,6 +803,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             $this->functions->update_option('fastpixel_object_cache_defaults_initialized', 1);
         }
 
+        /**
+         * @param mixed $value Option value to inspect.
+         * @return bool True when the value is null/false/empty-string or an
+         *              array of only-empty entries.
+         */
         protected function is_empty_object_cache_group_option($value) {
             if ($value === false || $value === null) {
                 return true;
@@ -722,6 +826,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return true;
         }
 
+        /**
+         * @return string[] Default global groups seeded on first init.
+         */
         protected function get_default_global_groups() {
             return [
                 'users',
@@ -743,6 +850,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             ];
         }
 
+        /**
+         * @return string[] Default do-not-cache groups seeded on first init.
+         */
         protected function get_default_do_not_cache_groups() {
             return [
                 'comment',
@@ -752,6 +862,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             ];
         }
 
+        /**
+         * Parse a newline/comma-separated raw string into a de-duplicated
+         * list of safe group names.
+         *
+         * @param mixed $value Raw textarea input.
+         * @return string[]
+         */
         protected function sanitize_object_cache_group_input($value) {
             if (!is_scalar($value)) {
                 return [];
@@ -766,6 +883,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return array_values(array_unique($groups));
         }
 
+        /**
+         * Reduce a group name to `[A-Za-z0-9_-]`.
+         *
+         * @param mixed $value Raw group name.
+         * @return string
+         */
         protected function sanitize_object_cache_group_name($value) {
             if (!is_scalar($value)) {
                 return '';
@@ -776,6 +899,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return is_string($sanitized) ? $sanitized : '';
         }
 
+        /**
+         * Whitelist the caching method: 'redis', 'memcached' or 'disabled'.
+         *
+         * Aliases 'memcache' -> 'memcached' and treats 'none'/'off'/'0'/
+         * 'false' as 'disabled'; anything unknown collapses to 'disabled'.
+         *
+         * @param mixed $value Raw method string.
+         * @return string
+         */
         protected function normalize_object_cache_method($value) {
             $method = strtolower($this->normalize_string($value));
             if ($method === 'memcache') {
@@ -790,6 +922,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return $method;
         }
 
+        /**
+         * @param mixed $value
+         * @return string Trimmed string, or '' when non-scalar.
+         */
         protected function normalize_string($value) {
             if (!is_scalar($value)) {
                 return '';
@@ -797,6 +933,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return trim((string) $value);
         }
 
+        /**
+         * @param mixed $value
+         * @param int   $default Fallback when the value is not numeric.
+         * @return int
+         */
         protected function normalize_int($value, $default = 0) {
             if ($value === '' || $value === null) {
                 return (int) $default;
@@ -807,6 +948,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return (int) $default;
         }
 
+        /**
+         * Render a small "info" tooltip icon that links to the object-cache
+         * documentation.
+         *
+         * @param string $url Target documentation URL.
+         * @return void
+         */
         protected function render_object_cache_docs_tooltip_link($url) {
             $docs_label = esc_attr__('Open Object Cache documentation', 'fastpixel-website-accelerator');
             ?>
@@ -823,10 +971,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             <?php
         }
 
+        /**
+         * @param mixed $host
+         * @return bool True when the host looks like a UNIX socket path.
+         */
         protected function is_unix_socket($host) {
             return is_string($host) && ($host !== '') && (strpos($host, '/') === 0 || strpos($host, 'unix://') === 0);
         }
 
+        /**
+         * Return the caching method name that is currently both enabled
+         * and connection-verified, or '' when neither Redis nor Memcached
+         * is fully wired up.
+         *
+         * @return string 'redis', 'memcached' or ''.
+         */
         public function get_persisted_connected_object_cache_method() {
             $persisted_configured_method = $this->normalize_object_cache_method($this->functions->get_option('fastpixel_object_cache_method', 'disabled'));
             $persisted_object_cache_enabled = (int) $this->functions->get_option('fastpixel_object_cache_enabled', 0) === 1;
@@ -857,6 +1016,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             return '';
         }
 
+        /**
+         * Emit the inline JavaScript that drives the object-cache tab: the
+         * method-selector radio wiring, the connection test button (talking
+         * to the `fastpixel_object_cache_test_connection` AJAX action), and
+         * the "Active" badge synchronisation.
+         *
+         * Only fires when the current page belongs to the FastPixel admin UI.
+         *
+         * @return void
+         */
         public function print_object_cache_toggle_script() {
             if (empty($_GET['page']) || strpos((string)$_GET['page'], FASTPIXEL_TEXTDOMAIN) === false) {
                 return;

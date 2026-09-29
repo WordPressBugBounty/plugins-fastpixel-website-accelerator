@@ -1,15 +1,58 @@
 <?php
+/**
+ * Excludes the current request from cache serving/generation when its query
+ * string contains a parameter (with optional value) that is known to render a
+ * dynamic view - search results, page-builder previews, WooCommerce cart
+ * actions, etc.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_Url_Params')) {
+    /**
+     * Query-parameter based cache exclusion rule.
+     *
+     * Compares the current request's raw query string (taken from
+     * $url->get_original_url() so it survives any "Ignore Unregistered
+     * Parameters" normalization) against the merged list of
+     * $default_excluded_params and the user-supplied
+     * "fastpixel_params_exclusions" option.
+     *
+     * A default entry may have an empty expected value (presence match, e.g.
+     * "elementor-preview") or a specific value (equality match, e.g.
+     * "action=elementor"). User entries follow the same "key" or "key=value"
+     * grammar. Comparisons are case-insensitive on the value only; keys are
+     * compared verbatim.
+     *
+     * Singleton via get_instance(); constructor also assigns self::$instance.
+     *
+     * Hooks registered:
+     *  - fastpixel/init/excluded                    (priority 14)
+     *  - fastpixel/is_cache_request_allowed/excluded (priority 14)
+     *  - fastpixel/rest-api/excluded                (priority 14)
+     *
+     * The file self-instantiates a single instance at the bottom on include.
+     */
     class FASTPIXEL_Excluded_Url_Params
     {
+        /** @var self|null Shared singleton instance. */
         public static $instance;
+        /** @var FASTPIXEL_Functions Helper wrapper around WordPress option / sanitization APIs. */
         protected $functions;
+        /** @var FASTPIXEL_Config_Model Cache-friendly option store used before WP is loaded. */
         protected $config;
-        protected $exclude_all_params = false;
+        /**
+         * Baseline query-parameter exclusions active out of the box.
+         *
+         * Format: [param_name => expected_value|'']. An empty value means
+         * "presence check only"; a non-empty value means "exact value match"
+         * (compared case-insensitively).
+         *
+         * @var array<string, string>
+         */
         protected $default_excluded_params = [
             's'                   => '', // WordPress search
             'action'              => 'elementor', // Elementor
@@ -37,9 +80,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_Url_Params')) {
             'tagverify'           => '', // site kit by google
             'wc-ajax'             => '', // WooCommerce
             'bfwkey'              => '',
-            'wpml-app'            => '', // WPML app   
+            'wpml-app'            => '', // WPML app
+            'sucurianticache'     => '', // Sucuri WAF cache-buster
         ];
 
+        /**
+         * Registers the exclusion filters and captures the singleton reference.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -51,6 +98,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_Url_Params')) {
             add_filter('fastpixel/rest-api/excluded', [$this, 'is_excluded'], 14, 2);
         }
 
+        /**
+         * Returns the shared singleton instance, creating it if needed.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -59,6 +111,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_Url_Params')) {
             return self::$instance;
         }
 
+        /**
+         * Filter callback that returns true when the current request's query
+         * string contains a parameter (with optional expected value) listed
+         * in the merged default+user exclusion table.
+         *
+         * The query string is read from the ORIGINAL request URL so a value
+         * that has been stripped by "Ignore Unregistered Parameters" is
+         * still evaluated here.
+         *
+         * @param bool          $excluded Current exclusion status; short-circuits when already true.
+         * @param FASTPIXEL_Url $url      URL wrapper for the current request.
+         * @return bool True when a monitored query parameter matches, false otherwise.
+         */
         public function is_excluded($excluded, $url) {
             if ($excluded == true) {
                 return $excluded;

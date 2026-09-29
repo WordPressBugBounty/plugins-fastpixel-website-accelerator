@@ -1,15 +1,41 @@
 <?php
+/**
+ * Cache Status / Dashboard tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
+    /**
+     * "Dashboard" tab (slug `cache-status`).
+     *
+     * Renders the per-page cache status list (via FASTPIXEL_Posts_Table),
+     * the pageviews-usage panel, the account panel with masked API key and
+     * — when available — the homepage performance score widget.
+     *
+     * Self-instantiates at require time. Hooks:
+     *  - `fastpixel/tabs/loaded` (priority 5) — `maybe_auto_request_cache()`
+     *    which triggers a one-time bulk cache request after onboarding.
+     *
+     * External HTTP: calls FASTPIXEL_DASHBOARD_HOST/api/get-associated-domain
+     * with the site's API key and domain to fetch pageview totals.
+     */
     class FASTPIXEL_Tab_Cache_Status extends FASTPIXEL_UI_Tab {
-        
+
+        /** @var string Tab slug used in URLs. */
         protected $slug = 'cache-status';
+        /** @var int Order of the tab in the sidebar. */
         protected $order = 1;
+        /** @var FASTPIXEL_Posts_Table Underlying WP_List_Table subclass instance. */
         private $table;
 
+        /**
+         * Localize the label, build the posts table, and register the
+         * post-onboarding auto-request handler.
+         */
         public function __construct() {
             parent::__construct();
             $this->name = esc_html__('Dashboard', 'fastpixel-website-accelerator');
@@ -17,12 +43,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             add_action('fastpixel/tabs/loaded', [$this, 'maybe_auto_request_cache'], 5);
         }
 
+        /** No Settings API fields — this tab is rendered manually. */
         public function settings() {}
 
+        /**
+         * @return FASTPIXEL_Posts_Table The posts table used by the view.
+         */
         public function get_table() {
             return $this->table;
         }
 
+        /**
+         * Return the HTML for the homepage performance-score widget when
+         * FASTPIXEL_Performance_Score is available, empty string otherwise.
+         *
+         * @return string
+         */
         public function get_homepage_performance_box_html()
         {
             if (!class_exists('FASTPIXEL\FASTPIXEL_Performance_Score')) {
@@ -32,6 +68,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             return FASTPIXEL_Performance_Score::get_instance()->get_dashboard_widget_html();
         }
 
+        /**
+         * Render the three top panels (pageviews, performance widget,
+         * account) and the posts table.
+         *
+         * The performance panel visibility is derived from the rendered
+         * markup, not from a probe, so the container never appears empty
+         * when the score result flips to "pending" mid-render.
+         *
+         * @return string Buffered HTML.
+         */
         public function get_view_html()
         {
             $table = $this->get_table();
@@ -65,6 +111,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             return (string) ob_get_clean();
         }
 
+        /**
+         * POST to FASTPIXEL_DASHBOARD_HOST/api/get-associated-domain to fetch
+         * the account's pageview usage. Uses the stored `fastpixel_api_key`
+         * option and the current site host.
+         *
+         * @return array|null Decoded JSON payload or null on failure.
+         */
         protected function get_pageviews_data()
         {
             $functions = FASTPIXEL_Functions::get_instance();
@@ -101,10 +154,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
                 return null;
             }
 
+            do_action('fastpixel/global_cache/state', $data['globalCache'] ?? null);
+
             FASTPIXEL_Debug::log('[PAGEVIEWS] Request successful', $domain);
             return $data;
         }
 
+        /**
+         * Build the "Pageviews Usage" panel HTML (title, tooltip, used/total
+         * numbers, progress bar).
+         *
+         * @return string
+         */
         protected function get_pageviews_panel_html()
         {
             $pageviews_tooltip = esc_html__('Pageviews are consumed by both visits and optimizations, each visit to an optimized page uses one pageview, and each page optimized uses one pageview too.', 'fastpixel-website-accelerator');
@@ -143,6 +204,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             return $html;
         }
 
+        /**
+         * Build the "FastPixel Account Area" panel HTML with the masked API
+         * key and inline change-key form controls.
+         *
+         * @return string
+         */
         protected function get_account_panel_html()
         {
             $functions = FASTPIXEL_Functions::get_instance();
@@ -168,6 +235,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             return $html;
         }
 
+        /**
+         * Return the API key with only the first four characters visible
+         * (the remainder is replaced with U+2022 bullets).
+         *
+         * @param string $key Raw API key.
+         * @return string Masked key or "(not set)" label when empty.
+         */
         protected function mask_api_key($key)
         {
             if (empty($key)) {
@@ -180,13 +254,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             return substr($key, 0, $visible_chars) . str_repeat("\xe2\x80\xa2", $hidden_chars);
         }
 
+        /**
+         * @return string Escaped URL that opens the tab directly.
+         */
         public function get_link()
         {
             return esc_url(admin_url('admin.php?page=' . FASTPIXEL_TEXTDOMAIN . '-settings#cache-status'));
         }
 
         /**
-         * Automatically request cache for uncached pages when dashboard is first loaded after onboarding
+         * Automatically request cache for uncached pages when the dashboard
+         * is first loaded after onboarding.
+         *
+         * Runs only on the FastPixel settings admin page, requires an API
+         * key, and is guarded by a one-day transient
+         * (`fastpixel_auto_cache_requested`) so it fires only once.
+         * Limits itself to the first 50 items via a temporary filter on
+         * `fastpixel/status_page/posts_per_page`.
+         *
+         * @return void
          */
         public function maybe_auto_request_cache() {
             // Only run on cache-status tab

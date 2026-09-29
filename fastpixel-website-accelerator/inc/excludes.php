@@ -1,43 +1,60 @@
 <?php
+/**
+ * Registry of URL cache-exclusion rules.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Excludes')) {
+    /**
+     * Singleton controller aggregating every FASTPIXEL_Exclude rule.
+     *
+     * Rules self-register via add_test() from inc/classes/.
+     * The singleton is warmed at the bottom of this file via get_instance().
+     */
     class FASTPIXEL_Excludes {
+        /** @var self|null Singleton reference. */
         public static $instance;
+        /** @var FASTPIXEL_Exclude[] List of exclusion rule instances to consult. */
         protected $tests = [];
 
-        public function __construct() {
+        /**
+         * Registers the singleton. Protected so the registry can only be built
+         * through get_instance() - a second `new` would otherwise replace
+         * self::$instance and silently drop every rule already registered.
+         */
+        protected function __construct() {
             self::$instance = $this;
-            $this->load_excludes();
         }
 
+        /**
+         * @return self
+         */
         public static function get_instance() {
             if (empty(self::$instance)) {
-                self::$instance = new FASTPIXEL_Excludes();
+                self::$instance = new self();
             }
             return self::$instance;
         }
 
-        protected function load_excludes()
-        {
-            if (file_exists(FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'excludes') && is_dir(FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'excludes')) {
-                if ($handle = opendir(FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'excludes')) {
-                    while (false !== ($entry = readdir($handle))) {
-                        if (!in_array($entry, ['.', '..'])) {
-                            include_once FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'excludes' . DIRECTORY_SEPARATOR . $entry;
-                        }
-                    }
-                    closedir($handle);
-                }
-            }
-        }
-
+        /**
+         * Adds a rule instance to the list of tests evaluated by check_is_exclusion().
+         *
+         * @param FASTPIXEL_Exclude $test Exclusion rule.
+         */
         public function add_test($test) {
             $this->tests[] = $test;
         }
 
+        /**
+         * Runs every registered rule against $url; short-circuits on the first match.
+         *
+         * @param string|FASTPIXEL_Url $url URL to test (string is wrapped in a new FASTPIXEL_Url).
+         * @return bool True when at least one rule excludes the URL, false otherwise.
+         */
         public function check_is_exclusion($url) {
             if (empty($url)) {
                 return false;
@@ -52,5 +69,5 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excludes')) {
             return false;
         }
     }
-    new FASTPIXEL_Excludes();
+    FASTPIXEL_Excludes::get_instance();
 }

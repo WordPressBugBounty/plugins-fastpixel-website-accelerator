@@ -1,23 +1,47 @@
 <?php
+/**
+ * Onboarding action: validate and save a dashboard API key.
+ *
+ * Calls the FastPixel dashboard `/api/validate-key` endpoint via
+ * wp_remote_get(). On success the key is persisted and the onboarding
+ * skip timestamp is cleared.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Action_Validate_Key')) {
+    /**
+     * Concrete action model for validating an API key submitted from the
+     * onboarding form. Uses the `fastpixel-onboarding` nonce.
+     */
     class FASTPIXEL_Action_Validate_Key extends FASTPIXEL_Action_Model {
 
-        public function __construct($action_name) 
+        /**
+         * Constructor passes the action name up to the base class.
+         *
+         * @param string $action_name Nonce/action identifier.
+         */
+        public function __construct($action_name)
         {
             parent::__construct($action_name);
         }
 
         /**
-         * Validates API key against external endpoint
-         * 
-         * @param string $api_key The API key to validate
-         * @return array Returns array with keys: 'valid' (bool), 'error' (string|null), 'user' (string|null)
+         * Validates an API key against the FastPixel dashboard.
+         *
+         * Uses wp_remote_get() against
+         * `{FASTPIXEL_DASHBOARD_HOST or https://dash.fastpixel.io}/api/validate-key?apikey=<key>`
+         * with a 15s timeout, sslverify=true. Expects a JSON response with
+         * a `status` field (1 = valid).
+         *
+         * @param string      $api_key         API key to validate.
+         * @param string|bool $associateDomain Optional domain to associate; appended as `&associate=`.
+         * @return array{valid:bool, error:string|null, user:string|null}
          */
-        public static function validate_api_key($api_key)
+        public static function validate_api_key($api_key, $associateDomain = false)
         {
             if (empty($api_key)) {
                 return [
@@ -29,6 +53,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Action_Validate_Key')) {
 
             $dashboard_host = defined('FASTPIXEL_DASHBOARD_HOST') ? FASTPIXEL_DASHBOARD_HOST : 'https://dash.fastpixel.io';
             $validate_url = rtrim($dashboard_host, '/') . '/api/validate-key?apikey=' . rawurlencode($api_key);
+            if($associateDomain) {
+                $validate_url .= '&associate=' . $associateDomain;
+            }
 
             $response = wp_remote_get(
                 $validate_url,
@@ -91,6 +118,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Action_Validate_Key')) {
             ];
         }
 
+        /**
+         * Handles the onboarding form submission: verifies the nonce,
+         * calls validate_api_key(), persists the key on success and
+         * clears the onboarding-skip timestamp.
+         *
+         * @return void
+         */
         public function do_action()
         {
             // check nonce

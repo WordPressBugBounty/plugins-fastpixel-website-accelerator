@@ -1,17 +1,81 @@
 <?php
+/**
+ * Diagnostics test: detect active plugins that overlap with FastPixel.
+ *
+ * Iterates a static registry of known-conflicting page-cache / image-lazy-load
+ * / performance plugins, tries to detect them by title, file path, defined
+ * constant or class, and reports their state ("ACTIVE" / "DEACTIVATED") in
+ * the diagnostics table. If any conflict is active, a dismissible warning
+ * banner links to the Diagnostics tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
-    class FASTPIXEL_Diag_Test_Conflicting_Plugins extends FASTPIXEL_Diag_Test 
+    /**
+     * Concrete diagnostics test for third-party plugin conflicts.
+     *
+     * The two registry properties define the plugins tracked here.
+     * Both use the same shape: a map of display name => plugin file path
+     * (or empty string when the plugin is only detected by class/constant).
+     *
+     * The detection loop matches an installed plugin against a registry
+     * entry either by `plugin_info['Title'] === $name` or by
+     * `$filename === $file`. When either matches, the display name is used
+     * as the row key in the results array, with `status => true` meaning
+     * "installed but not active" and `status => false` meaning "active
+     * (conflict)". A `status_text` sub-key adds contextual detail
+     * (e.g. Endurance cache level).
+     */
+    class FASTPIXEL_Diag_Test_Conflicting_Plugins extends FASTPIXEL_Diag_Test
     {
+        /**
+         * @var int
+         */
         protected $order_id = 30;
+
+        /**
+         * @var string
+         */
         protected $name = 'Conflicting Plugins';
+
+        /**
+         * @var bool Renders results as a table (see get_display()).
+         */
         protected $array_result = true;
+
+        /**
+         * Registry of must-use plugins to detect.
+         *
+         * Shape: display_name => filename (relative to WPMU_PLUGIN_DIR).
+         * Currently only tracks Endurance Page Cache.
+         *
+         * @var array<string, string>
+         */
         protected $conflicting_mu_plugins = [
             'Endurance Page Cache' => 'endurance-page-cache.php'
         ];
+
+        /**
+         * Registry of regular plugins to detect.
+         *
+         * Shape: display_name => "<slug>/<mainfile>.php" as returned by
+         * get_plugins(). Empty string means the plugin is only detected by
+         * class_exists() and there is no known plugin file (e.g. BJ Lazy
+         * Load). Ordered roughly by page-cache first, then optimization,
+         * then lazy-load / image plugins.
+         *
+         * The test() method uses this map for two things:
+         * - as the source list for the initial filename/title scan against
+         *   get_plugins();
+         * - as the lookup source for is_plugin_active() checks in the
+         *   per-plugin defined()/class_exists() branches below.
+         *
+         * @var array<string, string>
+         */
         protected $conflicting_plugins = [
             'Breeze'                               => 'breeze/breeze.php',
             'WP Rocket'                            => 'wp-rocket/wp-rocket.php',
@@ -40,19 +104,44 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
             'BerqWP'                                 => 'searchpro/berqwp.php',
             'Rabbit Loader'                          => 'rabbit-loader/rabbit-loader.php',
         ];
+        /**
+         * Result set populated by test() and consumed by get_display().
+         *
+         * Shape: display_name => ['status' => bool, 'file' => string,
+         * 'display_status' => string HTML, 'status_text' => ?string].
+         *
+         * @var array<string, array<string, mixed>>
+         */
         protected $conflicting_plugins_tested = [];
 
+        /**
+         * Constructor.
+         */
         public function __construct()
         {
             parent::__construct();
         }
 
+        /**
+         * Skip the LiteSpeed Cache conflict specifically on Raidboxes
+         * dashboards (they ship LiteSpeed intentionally).
+         *
+         * @return bool
+         */
         private function should_skip_litespeed_conflict()
         {
             return defined('RB_DASHBOARD_BASE_URL')
                 && RB_DASHBOARD_BASE_URL === 'https://dashboard.raidboxes.de';
         }
 
+        /**
+         * Runs the full detection routine: MU plugins first, then regular
+         * plugins, then populates $conflicting_plugins_tested and the
+         * pass/fail flag. Adds a dismissible warning notice when at least
+         * one conflict is active.
+         *
+         * @return void
+         */
         public function test() {
             if (!function_exists('get_plugins')) {
                 include_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -131,8 +220,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
                 && (defined('LSCACHE_ADV_CACHE') || defined('LSCWP_DIR'))) { // LiteSpeed Cache
                 $plugins["LiteSpeed Cache"]['status'] = false;
             }
-            if (class_exists('Swift_Performance') || class_exists('Swift_Performance_Lite')) { // Swift Performance
+            if (class_exists('Swift_Performance')) { // Swift Performance
                 $plugins["Swift Performance"]['status'] = false;
+            }
+            if (class_exists('Swift_Performance_Lite')) { // Swift Performance Lite
+                $plugins["Swift Performance Lite"]['status'] = false;
             }
             if (class_exists('PagespeedNinja')) { // PageSpeed Ninja
                 $plugins["PageSpeed Ninja"]['status'] = false;
@@ -150,9 +242,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
                 if (class_exists('Smush\\Core\\Settings') && defined('WP_SMUSH_PREFIX')) {
                     $smush_lazy = Smush\Core\Settings::get_instance()->get('lazy_load');
                     if ($smush_lazy) {
-                        $plugins["Smush Lazy Load"]['status'] = false;
+                        $plugins["Smush"]['status'] = false;
                     } else {
-                        $plugins["Smush Lazy Load"]['status'] = true;
+                        $plugins["Smush"]['status'] = true;
                     }
                 } else {
                     $plugins["Smush"]['status'] = false;
@@ -164,7 +256,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
             if (defined('WPO_VERSION') && class_exists('WPO_Cache_Config')) { // WP Optimize
                 $wpo_cache_config = \WPO_Cache_Config::instance();
                 if ($wpo_cache_config->get_option('enable_page_caching', false)) {
-                    $plugins["WP Optimize page caching"]['status'] = false;
+                    $plugins["WP-Optimize - Clean, Compress, Cache"]['status'] = false;
                 }
             }
             if (class_exists('BJLL')) { // BJ Lazy Load
@@ -253,6 +345,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
             $this->conflicting_plugins_tested = $plugins;
         }
 
+        /**
+         * Renders the diagnostics-table payload.
+         *
+         * When at least one conflicting plugin is installed, returns a
+         * two-column array with description + rows. Otherwise returns the
+         * HTML "NONE" badge.
+         *
+         * @return array|string Array for table rendering, or HTML string.
+         */
         public function get_display() {
             if (!empty($this->conflicting_plugins_tested)) {
                 /* translators: %s is for new line */
@@ -271,6 +372,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Conflicting_Plugins')) {
                 return '<strong class="passed">'.esc_html__('NONE', 'fastpixel-website-accelerator').'</strong>';
             }
         }
+        /**
+         * @return void Populates $name with the localized label.
+         */
         public function l10n_name()
         {
             $this->name = esc_html__('Conflicting Plugins', 'fastpixel-website-accelerator');

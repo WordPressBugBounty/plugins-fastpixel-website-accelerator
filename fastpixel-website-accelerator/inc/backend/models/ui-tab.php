@@ -1,16 +1,69 @@
 <?php
+/**
+ * Base model for FastPixel settings page tabs.
+ *
+ * Concrete tabs (see inc/backend/controllers/tabs/*.php) extend this
+ * abstract class, register their WordPress Settings API entries in
+ * settings(), and provide a corresponding template in
+ * inc/backend/views/<slug>.php. Tabs self-register with the singleton
+ * FASTPIXEL_UI controller through the constructor.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Tab')) {
+    /**
+     * Abstract base class for a settings tab.
+     */
     abstract class FASTPIXEL_UI_Tab
     {
+        /**
+         * Whether the tab is enabled in the current environment.
+         *
+         * @var bool
+         */
         protected $enabled = true;
+
+        /**
+         * Sort order used by FASTPIXEL_UI to order tabs.
+         *
+         * @var int
+         */
         protected $order = 0;
+
+        /**
+         * Localized tab label.
+         *
+         * @var string
+         */
         protected $name;
+
+        /**
+         * Tab slug, used as anchor and to locate the view template.
+         *
+         * @var string
+         */
         protected $slug;
+
+        /**
+         * Shared FASTPIXEL_Functions helper.
+         *
+         * @var FASTPIXEL_Functions
+         */
         protected $functions;
+
+        /**
+         * Shared FASTPIXEL_Backend_Functions helper.
+         *
+         * @var FASTPIXEL_Backend_Functions
+         */
         protected $be_functions;
 
+        /**
+         * Constructor: registers Settings API entries via settings() and
+         * attaches the tab to the FASTPIXEL_UI singleton.
+         */
         public function __construct() {
             $this->functions = FASTPIXEL_Functions::get_instance();
             $this->be_functions = FASTPIXEL_Backend_Functions::get_instance();
@@ -21,29 +74,51 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Tab')) {
             $ui->add_tab($this);
         }
 
+        /**
+         * @return void Marks the tab as enabled.
+         */
         public function enable() {
             $this->enabled = true;
         }
-        
+
+        /**
+         * @return void Marks the tab as disabled.
+         */
         public function disable() {
             $this->enabled = false;
         }
 
+        /**
+         * @return bool Whether the tab is currently enabled.
+         */
         public function is_enabled() {
             return $this->enabled;
         }
 
+        /**
+         * @return int Sort order for tab rendering.
+         */
         public function get_order() {
             return $this->order;
         }
+
+        /**
+         * @return string Localized tab name.
+         */
         public function get_name() {
             return $this->name;
         }
 
+        /**
+         * @return string Tab slug (used as anchor and template file name).
+         */
         public function get_slug() {
             return $this->slug;
         }
 
+        /**
+         * @return string Absolute admin URL that opens this tab.
+         */
         public function get_link() {
             if (!is_multisite()) {
                 return esc_url(admin_url('admin.php?page=' . FASTPIXEL_TEXTDOMAIN . '-settings#' . $this->slug));
@@ -52,8 +127,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Tab')) {
             }
         }
 
+        /**
+         * Register WordPress Settings API sections/fields for this tab.
+         *
+         * @return void
+         */
         abstract public function settings();
 
+        /**
+         * Includes the PHP template for the tab, if it exists.
+         *
+         * Templates live in inc/backend/views/<slug>.php where <slug> uses
+         * hyphens instead of underscores.
+         *
+         * @return void
+         */
         public function view() {
             $slug = str_replace('_', '-', $this->slug);
             if (file_exists(FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'backend' . DIRECTORY_SEPARATOR . 'views' . DIRECTORY_SEPARATOR . $slug . '.php')) {
@@ -61,6 +149,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Tab')) {
             }
         }
 
+        /**
+         * @return bool True if the current user has 'manage_options'.
+         */
         protected function check_capabilities()
         {
             // check user capabilities

@@ -1,28 +1,63 @@
 <?php
+/**
+ * FastPixel frontend cache controller.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
-    class FASTPIXEL_Cache 
+    /**
+     * Frontend request pipeline: decides whether to serve a cached page early and,
+     * on shutdown, whether to enqueue the current page for optimization via the
+     * FastPixel service.
+     *
+     * Singleton (self-instantiates at the bottom of this file). Construction defines
+     * FASTPIXEL_REST_URL (on init hook) and FASTPIXEL_API_URL, includes the modules and
+     * classes subtrees, fires fastpixel/init/early, then calls init() which registers
+     * the shutdown handler and (if the request qualifies) serves the cached file.
+     */
+    class FASTPIXEL_Cache
     {
+        /** @var self|null Singleton reference. */
         protected static $instance;
 
+        /** @var bool True when FASTPIXEL_DEBUG has FLAG_FRONT set (verbose frontend logs). */
         protected $debug = false;
+        /** @var FASTPIXEL_Config_Model Config model singleton. */
         protected $config;
+        /** @var FASTPIXEL_Functions Functions helper singleton. */
         protected $functions;
+        /** @var string Cache directory root. */
         protected $cache_dir;
+        /** @var FASTPIXEL_Url Wrapped current request URL. */
         protected $url;
+        /** @var string Unused legacy property (kept for BC). */
         protected $url_path;
+        /** @var string Unused legacy property (kept for BC). */
         protected $html_path;
+        /** @var string Unused legacy property (kept for BC). */
         protected $json_path;
+        /** @var string Unused legacy property (kept for BC). */
         protected $header_path;
+        /** @var string Unused legacy property (kept for BC). */
         protected $meta_path;
+        /** @var bool True when the request has ?fastpixeldebug in the query. */
         protected $debug_mode = false;
+        /** @var mixed Unused legacy output buffer slot. */
         protected $buffer;
+        /** @var string|false Value of the HTTP_X_QUEUE_MODE header if present, false otherwise. */
         protected $x_queue_mode = false;
 
 
+        /**
+         * Wires the config/functions singletons, loads modules and classes, defines
+         * FASTPIXEL_REST_URL / FASTPIXEL_API_URL, fires fastpixel/init/early, and calls init().
+         *
+         * @return false|void False when the required helper classes are not loaded, otherwise void.
+         */
         public function __construct() {
             self::$instance  = $this;
             //checking for classes to avoid breakdown
@@ -63,6 +98,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             $this->init();
         }
 
+        /**
+         * Registers the shutdown handler, parses the request URL, runs the pre-serve gates
+         * (user-agent, method/context, exclusion filter), then serves the cached file if
+         * one exists and matches. When it does, FASTPIXEL_Cache_Files::serve() may terminate.
+         *
+         * @return void
+         */
         public function init() {
             //registering shutdown callback function
             register_shutdown_function([$this, 'on_shutdown']);
@@ -92,6 +134,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             $cached_files->serve($this->url);
         }
 
+        /**
+         * @return self
+         */
         public static function get_instance() {
             if (empty(self::$instance)) {
                 self::$instance = new FASTPIXEL_Cache();
@@ -99,6 +144,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             return self::$instance;
         }
 
+        /**
+         * Rejects requests originating from the FastPixel worker itself (which sends a
+         * "FastPixel" user-agent) to avoid infinite loops.
+         *
+         * @return bool True when the request may proceed, false when it belongs to the worker.
+         */
         protected function check_request_agent() {
             /** 
             * To avoid loops, otherwise request from service will also trigger it
@@ -112,6 +163,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             return true;
         }
 
+        /**
+         * Applies every serve-time gate: GET-only, no REST/CLI/CRON/AJAX/XHR contexts, no admin,
+         * no ?fastpixeldisable, requires a host, blocks REST/wp-includes URLs, requires index.php
+         * as the SCRIPT_NAME, and finally the fastpixel/init/excluded filter.
+         *
+         * Sets $this->debug_mode when the request query contains "fastpixeldebug".
+         *
+         * @return bool True when the request qualifies for serving from cache.
+         */
         protected function check_request() {
             /**
             * if fastpixeldebug query is present set it for later usage
@@ -179,6 +239,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             $is_excluded = apply_filters('fastpixel/init/excluded', false, $requested_url);
             if ($is_excluded) {
                 header('X-FastPixel-Cache: BYPASS'); //return bypass header if page is excluded
+                //This path returns before serve(), so the header pipeline never runs and nothing keeps
+                //the edge from storing an excluded page. Only under Global Cache: an exclusion means
+                //"do not optimize this", not "no CDN may cache this".
+                $global_cache = $this->config ? $this->config->get_option('fastpixel_global_cache') : false;
+                if (is_array($global_cache) && !empty($global_cache['enabled'])) {
+                    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+                }
                 if ($this->debug) {
                     FASTPIXEL_Debug::log('Class FASTPIXEL_Cache: excluded on init', $requested_url->get_url());
                 }
@@ -187,12 +254,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             return true;
         }
 
+        /**
+         * Reads the HTTP_X_QUEUE_MODE header and stores it in $x_queue_mode so it can
+         * be forwarded to the FastPixel worker on enqueue.
+         *
+         * @return void
+         */
         protected function check_request_headers() {
             if (isset($_SERVER['HTTP_X_QUEUE_MODE']) && !empty($_SERVER['HTTP_X_QUEUE_MODE'])) {
                 $this->x_queue_mode = $this->functions->sanitize_text_field($_SERVER['HTTP_X_QUEUE_MODE']);
             }
         }
 
+        /**
+         * Registered via register_shutdown_function; fires the fastpixel/shutdown action so
+         * request_page_cache() (bound at priority 20) can enqueue the page for optimization.
+         *
+         * @return void
+         */
         //function runs on register_shutdown_function
         public function on_shutdown() {
             if ($this->debug) {
@@ -201,6 +280,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             do_action('fastpixel/shutdown');
         }
 
+        /**
+         * Second-tier gate applied at request_page_cache() time, after WordPress has fully
+         * loaded. Rejects the request when diagnostics fail, on admin, when a user is
+         * logged in, when required WP conditional functions are missing, on 404/search/
+         * feed/password-protected/login pages, on REST_REQUEST (unless FASTPIXEL_SAVE_POST is
+         * defined), on excluded post types, and finally through the
+         * fastpixel/is_cache_request_allowed/excluded filter.
+         *
+         * @return bool True when the page is a valid candidate for optimization.
+         */
         protected function is_cache_request_allowed() {
             global $post, $wp_query;
             if (!isset($wp_query)) {
@@ -292,6 +381,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             return true; //request allowed
         }
 
+        /**
+         * fastpixel/shutdown action handler (priority 20) that either enqueues the current
+         * page for optimization with the FastPixel service or, when the page is disallowed,
+         * cleans up stale cache files for that URL. On successful enqueue it also persists
+         * the current vary-cache cookies + key to the meta file (only place both sides are
+         * simultaneously available).
+         *
+         * @return bool True on successful enqueue, false when the request was skipped or the
+         *              service call failed.
+         */
         public function request_page_cache()
         {
             if (!$this->is_cache_request_allowed()) {
@@ -317,8 +416,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             //Doing Page Cache request
             $request = FASTPIXEL_Request::get_instance();
             $request_headers = ['x-queue-mode' => $this->x_queue_mode ? $this->x_queue_mode : 'push'];
+            $is_mobile = $this->functions->is_mobile_request();
             FASTPIXEL_Debug::log('[CACHE] request_page_cache: calling cache_request() with headers', $request_headers);
-            $requested = $request->cache_request($this->url->get_url(), $request_headers);
+            $requested = $request->cache_request($this->url->get_url(), $request_headers, $is_mobile);
             if ($requested) {
                 //the frontend request is the only place where the vary key and the real
                 //$_COOKIE values coexist, so persist them now as the source of truth for meta
@@ -327,7 +427,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
                     ? ['key' => $vary_key, 'cookies' => $this->functions->get_current_vary_cache_cookies(true)]
                     : null;
                 $this->functions->update_post_cache(
-                    $this->functions->get_cache_relative_path($this->url, $vary_key),
+                    $this->functions->get_cache_relative_path($this->url, $vary_key, $is_mobile),
                     false,
                     true,
                     false,
@@ -399,6 +499,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
         //     }
         // }
 
+        /**
+         * Loads inc/module.php and then include_once every file in inc/modules/ so the
+         * concrete FASTPIXEL_Module subclasses self-instantiate and register their hooks.
+         * Failures during a module include are swallowed and logged when debug is on.
+         *
+         * @return false|void False when module.php is missing, otherwise void.
+         */
         public function load_modules()
         {
             //checking if file exists before loading
@@ -427,6 +534,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             }
         }
 
+        /**
+         * include_once every file in $path so the classes there self-instantiate and
+         * register their hooks. Failures are swallowed and logged when debug is on.
+         *
+         * @param string $path Absolute directory path to scan (must end with a separator).
+         * @return void
+         */
         protected function load_classes($path): void {
             //include classes
             if ($handle = opendir($path)) {
@@ -445,6 +559,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache')) {
             }
         }
 
+        /**
+         * redirect_canonical filter: when WordPress is about to canonical-redirect the
+         * request to a different URL, unregister our shutdown enqueue so we don't cache
+         * the intermediate (about-to-be-redirected) response.
+         *
+         * @param string $redirected_url The URL WordPress plans to redirect to.
+         * @param string $requested_url  The originally requested URL.
+         * @return string Unmodified $redirected_url (filter passthrough).
+         */
         public function check_redirect_canonical($redirected_url, $requested_url) {
             if ($redirected_url != $requested_url) {
                 //removing action when redirected

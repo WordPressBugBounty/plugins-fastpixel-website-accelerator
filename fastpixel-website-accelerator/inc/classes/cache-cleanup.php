@@ -1,17 +1,52 @@
 <?php
+/**
+ * FastPixel cache-cleanup cron.
+ *
+ * Housekeeps the cache directory by deleting cached pages whose most recent
+ * access is older than a dynamic expiry window when disk usage exceeds a
+ * configured threshold.
+ *
+ * @package FASTPIXEL
+ */
+
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
+    /**
+     * Daily WP-Cron job that removes stale cached HTML pages.
+     *
+     * Singleton (see {@see self::get_instance()}) and self-instantiated at
+     * the bottom of this file. On construction it hooks:
+     * - `init` -> {@see maybe_schedule()} which schedules or clears the
+     *   daily cron event depending on `fastpixel_expired_cleanup`.
+     * - {@see CRON_HOOK} (`fastpixel_cache_cleanup`) -> {@see run()} which
+     *   walks the cache directory and deletes expired pages.
+     *
+     * Cleanup only triggers when cache size / configured limit
+     * exceeds `FASTPIXEL_CACHE_CLEANUP_START_RATIO` (default 80%); the
+     * per-page expiry window (in days) shortens as the ratio grows past
+     * the medium (90%), high (95%) and critical (98%) thresholds, all
+     * overridable via named constants.
+     */
     class FASTPIXEL_Cache_Cleanup
     {
+        /** @var string WP-Cron hook name for the daily cleanup event. */
         public const CRON_HOOK = 'fastpixel_cache_cleanup';
 
+        /** @var self|null Singleton instance. */
         protected static $instance;
+        /** @var FASTPIXEL_Functions */
         protected $functions;
+        /** @var FASTPIXEL_Config_Model */
         protected $config;
 
+        /**
+         * Wires dependencies and registers the init/cron hooks.
+         *
+         * @return void
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -22,6 +57,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             add_action(self::CRON_HOOK, [$this, 'run']);
         }
 
+        /**
+         * Singleton accessor.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -30,17 +70,27 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return self::$instance;
         }
 
+        /**
+         * Returns the WP-Cron hook name for the cleanup event.
+         *
+         * @return string
+         */
         public static function get_hook_name(): string
         {
             return self::CRON_HOOK;
         }
 
+        /**
+         * Schedules or clears the daily cleanup cron based on the
+         * `fastpixel_expired_cleanup` option. Also backfills the
+         * `fastpixel_cache_cleanup_enabled_at` timestamp for sites that
+         * turned the feature on before that key existed.
+         *
+         * @return void
+         */
         public function maybe_schedule(): void
         {
             if (!function_exists('wp_next_scheduled') || !function_exists('wp_schedule_event') || !function_exists('wp_clear_scheduled_hook')) {
-                return;
-            }
-            if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
                 return;
             }
             if (!$this->config->get_option('fastpixel_expired_cleanup')) {
@@ -50,8 +100,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             if (!wp_next_scheduled(self::CRON_HOOK)) {
                 wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::CRON_HOOK);
             }
+            // Backfill for sites that already had this enabled before enabled_at tracking existed.
+            if (!$this->functions->get_option('fastpixel_cache_cleanup_enabled_at', 0)) {
+                $this->functions->update_option('fastpixel_cache_cleanup_enabled_at', time());
+            }
         }
 
+        /**
+         * Static helper to unschedule the cleanup cron.
+         *
+         * @return void
+         */
         public static function clear_schedule(): void
         {
             if (function_exists('wp_clear_scheduled_hook')) {
@@ -59,8 +118,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             }
         }
 
+        /**
+         * Cron entry point.
+         *
+         * Iterates the cache directory (looking for `index.html` files),
+         * skips pages whose `meta.last_access_time` (or file mtime as
+         * fallback) is within the current expiry window, and deletes the
+         * rest via {@see FASTPIXEL_Functions::delete_cached_files()}.
+         *
+         * @return void
+         */
         public function run(): void
         {
+            $this->functions->update_option('fastpixel_cache_cleanup_last_run', time());
+
             if (!$this->config->get_option('fastpixel_expired_cleanup')) {
                 return;
             }
@@ -71,9 +142,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             }
 
             $cache_limit_gb = $this->sanitize_cache_limit_gb($this->config->get_option('fastpixel_expired_cleanup_limit_gb'));
-            if ($cache_limit_gb <= 0) {
-                $cache_limit_gb = $this->sanitize_cache_limit_gb($this->config->get_option('fastpixel_expired_cleanup_days'));
-            }
+
             if ($cache_limit_gb <= 0) {
                 $cache_limit_gb = (float) FASTPIXEL_DEFAULT_CACHE_LIMIT_GB;
             }
@@ -87,7 +156,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             $usage_ratio = $cache_size / $cache_limit_bytes;
             FASTPIXEL_Debug::log('Class FASTPIXEL_Cache_Cleanup: cron run started', [
                 'cache_limit_gb' => $cache_limit_gb,
-                'cache_limit_display' => $this->format_bytes($cache_limit_bytes),
+                'cache_limit_display' => $this->format_bytes((int) $cache_limit_bytes),
                 'cache_size_display' => $this->format_bytes($cache_size),
                 'usage_percent' => round($usage_ratio * 100, 2),
             ]);
@@ -148,6 +217,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             }
         }
 
+        /**
+         * Maps the current cache-usage ratio to the number of days that
+         * cached pages are kept.
+         *
+         * Thresholds and day counts are overridable via constants
+         * (`FASTPIXEL_CACHE_CLEANUP_CRITICAL_RATIO`,
+         * `FASTPIXEL_CACHE_CLEANUP_HIGH_RATIO`,
+         * `FASTPIXEL_CACHE_CLEANUP_MEDIUM_RATIO`, matching *_DAYS constants,
+         * and `FASTPIXEL_CACHE_CLEANUP_DEFAULT_DAYS`).
+         *
+         * @param float $usage_ratio Value in [0, 1] representing cache
+         *                           usage vs limit.
+         * @return int Days a cached page is kept before it becomes eligible
+         *             for deletion.
+         */
         protected function get_cleanup_days(float $usage_ratio): int
         {
             if ($usage_ratio >= $this->get_cleanup_ratio_constant('FASTPIXEL_CACHE_CLEANUP_CRITICAL_RATIO', 0.98)) {
@@ -162,11 +246,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return $this->get_cleanup_days_constant('FASTPIXEL_CACHE_CLEANUP_DEFAULT_DAYS', 14);
         }
 
+        /**
+         * Minimum cache-usage ratio required before cleanup runs.
+         *
+         * @return float Value in (0, 1]; default 0.80.
+         */
         protected function get_cleanup_start_ratio(): float
         {
             return $this->get_cleanup_ratio_constant('FASTPIXEL_CACHE_CLEANUP_START_RATIO', 0.80);
         }
 
+        /**
+         * Reads a ratio-style tuning constant, falling back to `$default`
+         * when the constant is missing or non-positive.
+         *
+         * @param string $constant_name Fully-qualified constant name.
+         * @param float  $default       Fallback ratio.
+         * @return float
+         */
         protected function get_cleanup_ratio_constant(string $constant_name, float $default): float
         {
             if (!defined($constant_name)) {
@@ -181,6 +278,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return $value;
         }
 
+        /**
+         * Reads a days-style tuning constant, falling back to `$default`
+         * when the constant is missing or negative.
+         *
+         * @param string $constant_name Fully-qualified constant name.
+         * @param int    $default       Fallback day count.
+         * @return int
+         */
         protected function get_cleanup_days_constant(string $constant_name, int $default): int
         {
             if (!defined($constant_name)) {
@@ -195,6 +300,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return $value;
         }
 
+        /**
+         * Normalises the stored cache-limit value (which may include commas
+         * as the decimal separator) into a non-negative float measured in
+         * gigabytes.
+         *
+         * @param mixed $value Raw option value.
+         * @return float Non-negative GB value; 0.0 when input is not numeric.
+         */
         protected function sanitize_cache_limit_gb($value): float
         {
             if (is_string($value)) {
@@ -208,6 +321,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return max(0.0, (float) $value);
         }
 
+        /**
+         * Recursively sums the byte size of every regular file under
+         * `$directory`.
+         *
+         * @param string $directory Absolute directory path.
+         * @return int Total bytes.
+         */
         protected function get_directory_size(string $directory): int
         {
             $size = 0;
@@ -224,6 +344,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return $size;
         }
 
+        /**
+         * Formats a byte count into a compact human-readable string
+         * (`123 B`, `1.23 KB`, `4.56 MB`, `7.89 GB`).
+         *
+         * @param int $bytes Non-negative byte count.
+         * @return string
+         */
         protected function format_bytes(int $bytes): string
         {
             if ($bytes < 1024) {
@@ -238,6 +365,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
             return round($bytes / (1024 * 1024 * 1024), 2) . ' GB';
         }
 
+        /**
+         * Formats a unix timestamp as `Y-m-d H:i:s` UTC, or `unknown` when
+         * the timestamp is zero/negative.
+         *
+         * @param int $timestamp Unix timestamp.
+         * @return string
+         */
         protected function format_timestamp(int $timestamp): string
         {
             if ($timestamp < 1) {

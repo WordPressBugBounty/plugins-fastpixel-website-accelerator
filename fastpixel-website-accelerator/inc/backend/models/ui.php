@@ -1,14 +1,57 @@
 <?php
+/**
+ * FastPixel admin UI controller (abstract).
+ *
+ * Owns the plugin admin menu, settings and onboarding page rendering,
+ * tab registration, deactivation popup, admin-bar entries, and the
+ * "temp key / onboarding" decision flow. Concrete subclasses (see
+ * inc/backend/controllers/ui.php) implement the admin_menu() / admin_bar()
+ * hooks. The onboarding & settings-page redirect branches end in exit.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
+    /**
+     * Abstract UI controller with a singleton accessor.
+     */
     abstract class FASTPIXEL_UI
     {
 
+        /**
+         * Singleton instance (assigned in the constructor).
+         *
+         * @var self|null
+         */
         protected static $instance;
+
+        /**
+         * Registered settings tabs.
+         *
+         * @var FASTPIXEL_UI_Tab[]
+         */
         protected $tabs = [];
+
+        /**
+         * URL to the top-level admin menu icon SVG.
+         *
+         * @var string|null
+         */
         protected $icon_url;
+
+        /**
+         * Slug of the tab shown by default on the status page.
+         *
+         * @var string
+         */
         protected $current_tab = 'cache-status';
+
+        /**
+         * wp_kses allowed-HTML map used when echoing the header block.
+         *
+         * @var array<string, array<string, array>>
+         */
         protected $allowed_tags = [
             'article' => [
                 'class' => []
@@ -60,11 +103,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                 'd'    => []
             ]
         ];
+        /**
+         * Admin page slugs owned by the plugin (menu + settings pages).
+         *
+         * @var string[]
+         */
         protected $pages = [
             FASTPIXEL_TEXTDOMAIN,
             FASTPIXEL_TEXTDOMAIN . '-settings'
         ];
 
+        /**
+         * Constructor: registers admin hooks and enqueues UI assets.
+         *
+         * Runs early enough to hook plugins.php action links and set up
+         * the onboarding-redirect logic.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -167,11 +221,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             });
         }
 
+        /**
+         * @return self|null Singleton instance (may be null before construct).
+         */
         public static function get_instance()
         {
             return self::$instance;
         }
 
+        /**
+         * Whether onboarding is globally disabled by hoster constants.
+         *
+         * True when FASTPIXEL_DISABLE_ONBOARDING is defined+truthy, or
+         * when RB_DASHBOARD_BASE_URL is defined (raidbox hosters).
+         *
+         * @return bool
+         */
         private function is_onboarding_disabled()
         {
             if (defined('FASTPIXEL_DISABLE_ONBOARDING') && FASTPIXEL_DISABLE_ONBOARDING) {
@@ -183,6 +248,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             return false;
         }
 
+        /**
+         * Feature flag: whether the "Remind me later" onboarding skip is
+         * currently offered. Hard-coded to false while temporarily disabled.
+         *
+         * @return bool
+         */
         private function is_onboarding_skip_enabled()
         {
             // teemporary disabled for some testing...
@@ -190,6 +261,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             return false;
         }
 
+        /**
+         * Redirects the user to the settings/onboarding page after activation
+         * when the `fastpixel_redirect_to_onboarding` transient is set and
+         * onboarding is still applicable (no key, or expired temp key).
+         *
+         * Bound to `admin_init`, exits on redirect.
+         *
+         * @return void
+         */
         public function maybe_redirect_to_onboarding()
         {
             // Allow hosters to completely disable onboarding via constants.
@@ -268,6 +348,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
         }
 
 
+        /**
+         * Loads every tab controller from inc/backend/controllers/tabs and
+         * sorts the registered tabs by get_order().
+         *
+         * @return void
+         */
         public function init_tabs()
         {
             if ($handle = opendir(FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'backend' . DIRECTORY_SEPARATOR . 'controllers' . DIRECTORY_SEPARATOR . 'tabs')) {
@@ -291,16 +377,33 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             do_action('fastpixel/tabs/loaded');
         }
 
+        /**
+         * Registers a tab instance with the UI controller.
+         *
+         * @param FASTPIXEL_UI_Tab $tab Tab to add.
+         * @return void
+         */
         public function add_tab($tab)
         {
             $this->tabs[] = $tab;
         }
 
+        /**
+         * @return FASTPIXEL_UI_Tab[] All registered tabs (already sorted after init_tabs).
+         */
         public function get_tabs()
         {
             return $this->tabs;
         }
 
+        /**
+         * Filter callback: prepends a "Settings" link to the plugin's row on
+         * the plugins.php admin page.
+         *
+         * @param array  $plugin_actions Existing action links.
+         * @param string $plugin_file    Plugin file being filtered.
+         * @return array|void Merged actions, or void when capability check fails.
+         */
         public function plugin_action_links($plugin_actions, $plugin_file)
         {
             if (!$this->check_capabilities()) {
@@ -317,15 +420,36 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             return $plugin_actions;
         }
 
+        /**
+         * `admin_bar_menu` callback implemented by the concrete subclass.
+         *
+         * @return void
+         */
         abstract public function admin_bar();
+
+        /**
+         * `admin_menu` callback implemented by the concrete subclass.
+         *
+         * @return void
+         */
         abstract public function admin_menu();
 
+        /**
+         * @return string HTML for the admin-menu icon wrapper.
+         */
         public function get_icon()
         {
             //width/height attributes keep icon size when our css is not loaded, some plugins remove third party styles on their pages
             return '<div class="fastpixel-top-menu-icon"><img src="' . $this->icon_url . '" width="30" height="30" /></div>';
         }
 
+        /**
+         * Builds the FastPixel-branded page header (logo, account button,
+         * rate-us link, mobile menu toggle).
+         *
+         * @param string|false $page 'settings' to include the mobile menu toggle; false for status pages.
+         * @return string HTML markup.
+         */
         protected function header($page = false) {
             $header = '<header>';
             if ($page == 'settings') 
@@ -340,8 +464,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             $rate_us_url   = 'https://wordpress.org/support/plugin/fastpixel-website-accelerator/reviews/#new-post';
             $rate_us_label = __('Rate Us', 'fastpixel-website-accelerator');
 
-            $header .= '<h1><a class="fastpixel-logo-link" href="https://fastpixel.io/" target="_blank" rel="noopener noreferrer"><img src="'.(FASTPIXEL_PLUGIN_URL).'icons/fastpixel-logo.png" class="icon"></a></h1>
+            $global_cache_status = '';
+            $global_cache = FASTPIXEL_Config_Model::get_instance()->get_option('fastpixel_global_cache');
+            if (is_array($global_cache) && !empty($global_cache['enabled'])) {
+                $global_cache_status = '<span class="global-cache-status">' . esc_html__('Global Cache is active', 'fastpixel-website-accelerator') . '</span>';
+            }
+
+            $header .= '<h1><a class="fastpixel-logo-link" href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/', 'plugin_header')) . '" target="_blank" rel="noopener noreferrer"><img src="'.(FASTPIXEL_PLUGIN_URL).'icons/fastpixel-logo.png" class="icon"></a></h1>
             <div class="top-buttons">
+                ' . $global_cache_status . '
                 <a class="header-button rate-us-button" href="' . esc_url($rate_us_url) . '" target="_blank" rel="noopener noreferrer"><svg class="rate-us-star" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="m12 17.275l-4.15 2.5q-.275.175-.575.15t-.525-.2t-.35-.437t-.05-.588l1.1-4.725L3.775 10.8q-.25-.225-.312-.513t.037-.562t.3-.45t.55-.225l4.85-.425l1.875-4.45q.125-.3.388-.45t.537-.15t.537.15t.388.45l1.875 4.45l4.85.425q.35.05.55.225t.3.45t.038.563t-.313.512l-3.675 3.175l1.1 4.725q.075.325-.05.588t-.35.437t-.525.2t-.575-.15z"/></svg><name>' . esc_html($rate_us_label) . '</name></a>
                 <a class="header-button" href="' . esc_url($account_url) . '" target="' . esc_attr($button_target) . '"' . ('_blank' === $button_target ? ' rel="noopener noreferrer"' : '') . '>
                     <i class="fastpixel-icon user"></i><name>' . esc_html($button_label) . '</name>
@@ -351,6 +482,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             return $header;
         }
 
+        /**
+         * `load-toplevel_page_*` callback: registers the per-page screen
+         * option for choosing rows-per-page.
+         *
+         * @return void
+         */
         // add screen options
         public function screen_options()
         {
@@ -367,6 +504,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             add_screen_option('per_page', $args);
         }
 
+        /**
+         * `set-screen-option` filter: casts fastpixel_per_page to int.
+         *
+         * @param mixed  $status Default filter result.
+         * @param string $option Option name being saved.
+         * @param mixed  $value  Requested value.
+         * @return int|mixed Cast integer for our option, otherwise pass-through.
+         */
         public function save_screen_options($status, $option, $value)
         {
             if ($option == 'fastpixel_per_page') {
@@ -376,6 +521,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             return $status;
         }
 
+        /**
+         * Renders the "Cache Status" top-level page: header + the tab whose
+         * slug is 'cache-status'.
+         *
+         * @return void Echoes HTML.
+         */
         public function status_page()
         {
             echo '<hr class="wp-header-end"><hr class="fastpixel-header-hr"><div class="wrap fastpixel-website-accelerator-wrap">';
@@ -393,6 +544,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             echo '</div>';
         }
 
+        /**
+         * Renders the main FastPixel settings page.
+         *
+         * First runs the onboarding/temp-key decision flow (which may exit
+         * on redirect or call onboarding_page()) and then renders the
+         * navigation menu + a single form wrapping every non-cache-status
+         * tab.
+         *
+         * @return void Echoes HTML; may exit on redirect.
+         */
         public function settings_page()
         {
             if (!$this->check_capabilities()) {
@@ -596,7 +757,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                 $slug = $tab->get_slug();
                 echo '<li data-slug="' . esc_attr($slug) . '"><a class="fastpixel-tab" href="#' . esc_attr($slug) . '"><i class="fastpixel-icon '. esc_attr(strtolower($slug)) .'"></i>' . wp_kses_post($tab->get_name()) . '</a></li>';
             }
-            echo '</ul><div class="upgrade-banner" hidden><div class="robo-container"><div class="robo-from-banner"><img src="' . esc_url(FASTPIXEL_PLUGIN_URL . 'icons/upgrade-banner-robot.svg') . '" alt="" width="56" height="56" /></div><h2>' . esc_html__('Need More Speed?', 'fastpixel-website-accelerator') . '</h2></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('Unlimited CDN Traffic', 'fastpixel-website-accelerator') . '</p></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('More Pageviews', 'fastpixel-website-accelerator') . '</p></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('More Websites', 'fastpixel-website-accelerator') . '</p></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('Priority Caching Speed', 'fastpixel-website-accelerator') . '</p></div><div class="banner-upgrade-button"><button type="button" class="button button-primary" id="upgrade" onclick="window.open(\'https://fastpixel.io/af/5E9CDPW78\', \'_blank\');"><i class="shortpixel-icon cart" aria-hidden="true"><svg width="14" height="13" viewBox="0 0 14 13" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M0.25 1.0625C0.25 0.757812 0.484375 0.5 0.8125 0.5H1.86719C2.38281 0.5 2.85156 0.804688 3.0625 1.25H12.6953C13.3047 1.25 13.75 1.83594 13.5859 2.44531L12.625 6.00781C12.4375 6.75781 11.7578 7.25 11.0078 7.25H4.23438L4.375 7.92969C4.42188 8.1875 4.65625 8.375 4.91406 8.375H11.6875C11.9922 8.375 12.25 8.63281 12.25 8.9375C12.25 9.26562 11.9922 9.5 11.6875 9.5H4.91406C4.11719 9.5 3.41406 8.9375 3.27344 8.14062L2.05469 1.78906C2.03125 1.69531 1.96094 1.625 1.86719 1.625H0.8125C0.484375 1.625 0.25 1.39062 0.25 1.0625ZM3.25 11.375C3.25 10.9766 3.46094 10.625 3.8125 10.4141C4.14062 10.2031 4.58594 10.2031 4.9375 10.4141C5.26562 10.625 5.5 10.9766 5.5 11.375C5.5 11.7969 5.26562 12.1484 4.9375 12.3594C4.58594 12.5703 4.14062 12.5703 3.8125 12.3594C3.46094 12.1484 3.25 11.7969 3.25 11.375ZM11.125 10.25C11.5234 10.25 11.875 10.4844 12.0859 10.8125C12.2969 11.1641 12.2969 11.6094 12.0859 11.9375C11.875 12.2891 11.5234 12.5 11.125 12.5C10.7031 12.5 10.3516 12.2891 10.1406 11.9375C9.92969 11.6094 9.92969 11.1641 10.1406 10.8125C10.3516 10.4844 10.7031 10.25 11.125 10.25Z" fill="white"/></svg></i>' . esc_html__('Upgrade Now', 'fastpixel-website-accelerator') . '</button></div></div>';
+            echo '</ul><div class="upgrade-banner" hidden><div class="robo-container"><div class="robo-from-banner"><img src="' . esc_url(FASTPIXEL_PLUGIN_URL . 'icons/upgrade-banner-robot.svg') . '" alt="" width="56" height="56" /></div><h2>' . esc_html__('Need More Speed?', 'fastpixel-website-accelerator') . '</h2></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('Unlimited CDN Traffic', 'fastpixel-website-accelerator') . '</p></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('More Pageviews', 'fastpixel-website-accelerator') . '</p></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('More Websites', 'fastpixel-website-accelerator') . '</p></div><div class="banner-line-container"><span class="spbr-icon ok" aria-hidden="true"></span><p>' . esc_html__('Priority Caching Speed', 'fastpixel-website-accelerator') . '</p></div><div class="banner-upgrade-button"><button type="button" class="button button-primary" id="upgrade" onclick="window.open(\'' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/af/5E9CDPW78', 'sidebar_banner_main')) . '\', \'_blank\');"><i class="shortpixel-icon cart" aria-hidden="true"><svg width="14" height="13" viewBox="0 0 14 13" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M0.25 1.0625C0.25 0.757812 0.484375 0.5 0.8125 0.5H1.86719C2.38281 0.5 2.85156 0.804688 3.0625 1.25H12.6953C13.3047 1.25 13.75 1.83594 13.5859 2.44531L12.625 6.00781C12.4375 6.75781 11.7578 7.25 11.0078 7.25H4.23438L4.375 7.92969C4.42188 8.1875 4.65625 8.375 4.91406 8.375H11.6875C11.9922 8.375 12.25 8.63281 12.25 8.9375C12.25 9.26562 11.9922 9.5 11.6875 9.5H4.91406C4.11719 9.5 3.41406 8.9375 3.27344 8.14062L2.05469 1.78906C2.03125 1.69531 1.96094 1.625 1.86719 1.625H0.8125C0.484375 1.625 0.25 1.39062 0.25 1.0625ZM3.25 11.375C3.25 10.9766 3.46094 10.625 3.8125 10.4141C4.14062 10.2031 4.58594 10.2031 4.9375 10.4141C5.26562 10.625 5.5 10.9766 5.5 11.375C5.5 11.7969 5.26562 12.1484 4.9375 12.3594C4.58594 12.5703 4.14062 12.5703 3.8125 12.3594C3.46094 12.1484 3.25 11.7969 3.25 11.375ZM11.125 10.25C11.5234 10.25 11.875 10.4844 12.0859 10.8125C12.2969 11.1641 12.2969 11.6094 12.0859 11.9375C11.875 12.2891 11.5234 12.5 11.125 12.5C10.7031 12.5 10.3516 12.2891 10.1406 11.9375C9.92969 11.6094 9.92969 11.1641 10.1406 10.8125C10.3516 10.4844 10.7031 10.25 11.125 10.25Z" fill="white"/></svg></i>' . esc_html__('Upgrade Now', 'fastpixel-website-accelerator') . '</button></div></div>';
             echo '</menu><section class="wrapper">';
             $form_open = false;
             foreach ($this->tabs as $tab) {
@@ -621,6 +782,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
         }
 
 
+        /**
+         * Renders the FastPixel onboarding page (API key entry / temp key
+         * generation) by including inc/backend/views/onboarding.php.
+         *
+         * @return void Echoes HTML.
+         */
         public function onboarding_page()
         {
            // temp key is created only when the user explicitly clicks "Remind me later" (in settings_page).
@@ -636,6 +803,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             echo '</article></div>';
         }
 
+        /**
+         * On the plugins.php screen, enqueues the deactivation-feedback
+         * popup script and its localized strings/options.
+         *
+         * @return void
+         */
         public function deactivation_popup()
         {
             global $pagenow;
@@ -709,6 +882,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             }
         }
 
+        /**
+         * @return bool True if the current user has 'manage_options'.
+         */
         protected function check_capabilities() {
             // check user capabilities
             if (!current_user_can('manage_options')) {
@@ -718,6 +894,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
         }
 
 
+        /**
+         * `plugin_action_links_*` filter: wraps the "Deactivate" link so the
+         * deactivation-feedback popup can intercept the click.
+         *
+         * @param array $links Existing action links (indexed by slug).
+         * @return array|void Modified links, or void when capability check fails.
+         */
         public function filter_action_links($links) {
             if (!$this->check_capabilities()) {
                 return;
@@ -734,6 +917,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             return $links;
         }
 
+        /**
+         * Adds "Purge This Page Cache" (and exclude/include toggle) nodes
+         * to the admin bar on the frontend for the currently viewed object
+         * (homepage, taxonomy, author, archive or single/page).
+         *
+         * @param \WP_Admin_Bar $wp_admin_bar Admin bar instance.
+         * @return void
+         */
         protected function admin_bar_purge_button($wp_admin_bar) {
             if (!is_admin() && function_exists('is_user_logged_in') && is_user_logged_in() && !empty($wp_admin_bar)) {
                 $page_on_front = get_option('page_on_front');

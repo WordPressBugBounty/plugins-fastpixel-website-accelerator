@@ -1,4 +1,10 @@
 <?php
+/**
+ * Auto-injects JavaScript/CSS asset exclusions for known third-party plugins
+ * when they are detected on the current install.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
@@ -8,14 +14,43 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Auto_Exclusions')) {
      * Injects asset exclusions for known third-party plugins when they are active.
      * Applied transparently to the request, not stored in or shown in the exclusions UI.
      * Integrates via the 'fastpixel/asset_exclusions' filter (see settings-javascript.php).
+     *
+     * Rules live in the private $registry (see get_registry()), each keyed by a
+     * short slug and specifying:
+     *  - label: human-readable name shown in Diagnostics under "Active Integrations".
+     *  - detect: signals used by is_active() to decide whether the plugin is present
+     *    (constants, class names, function names, or wp-plugin slugs); ANY match wins.
+     *  - context: 'javascript' (default) or 'css'.
+     *  - strings: substrings appended to the asset exclude list.
+     *  - regexps: raw regex sources (no delimiters) appended as case-insensitive rules.
+     *
+     * Third parties can extend the registry via the
+     * 'fastpixel/auto_exclusions/registry' filter.
+     *
+     * Singleton via get_instance(); constructor also assigns self::$instance.
+     * The class hooks into 'fastpixel/asset_exclusions' (priority 10) at
+     * construction time.
+     *
+     * The file self-instantiates a single instance at the bottom on include.
      */
     class FASTPIXEL_Auto_Exclusions
     {
+        /** @var self|null Shared singleton instance. */
         public static $instance;
 
-        // Resolved excludes cache, keyed by context.
+        /**
+         * Resolved excludes cache, keyed by context ('javascript'|'css').
+         * Populated lazily by get_excludes() on the first request per context.
+         *
+         * @var array<string, array{strings: string[], regexps: string[]}>|null
+         */
         protected $resolved = null;
 
+        /**
+         * Registers the asset-exclusion filter (guarded by add_filter
+         * availability so the class can be loaded before WordPress) and
+         * captures the singleton reference.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -24,6 +59,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Auto_Exclusions')) {
             }
         }
 
+        /**
+         * Returns the shared singleton instance, creating it if needed.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -178,7 +218,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Auto_Exclusions')) {
             return $exclude;
         }
 
-        // Trim, drop empties and de-duplicate while preserving order.
+        /**
+         * Trim, drop empties and de-duplicate a value list while preserving order.
+         *
+         * @param string[] $values Raw list to normalize.
+         * @return string[] Cleaned list with contiguous integer keys.
+         */
         protected function normalize(array $values): array
         {
             $values = array_map('trim', $values);
@@ -188,7 +233,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Auto_Exclusions')) {
             return array_values(array_unique($values));
         }
 
-        // True if ANY of the supplied detection signals match.
+        /**
+         * Evaluates a registry entry's "detect" block: returns true as soon
+         * as one signal matches. Supported signal buckets:
+         * "constants" (defined()), "classes" (class_exists()),
+         * "functions" (function_exists()) and "plugins" (active-plugin slug
+         * via is_plugin_active_by_slug()).
+         *
+         * @param array<string, string[]> $detect Signal buckets.
+         * @return bool True if ANY of the supplied detection signals match.
+         */
         protected function is_active(array $detect): bool
         {
             if (!empty($detect['constants'])) {
@@ -222,7 +276,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Auto_Exclusions')) {
             return false;
         }
 
-        // Frontend-safe is_plugin_active check (no wp-admin include). Honors network activation.
+        /**
+         * Front-end-safe replacement for is_plugin_active(): the standard
+         * WordPress helper lives in wp-admin/includes/plugin.php and is not
+         * available on the front-end. Reads the "active_plugins" option and,
+         * on multisite, additionally checks "active_sitewide_plugins".
+         *
+         * @param string $slug Plugin folder/file slug, e.g. "wpforms-lite/wpforms.php".
+         * @return bool True when the plugin is active on this site or network-wide.
+         */
         protected function is_plugin_active_by_slug(string $slug): bool
         {
             if (!function_exists('get_option')) {

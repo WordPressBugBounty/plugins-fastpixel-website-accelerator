@@ -1,16 +1,40 @@
 <?php
+/**
+ * Images settings tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
+    /**
+     * "Images" tab in the FastPixel settings screen.
+     *
+     * Exposes three options: `fastpixel_images_optimization` (int:
+     * 1 lossy / 2 glossy / 3 lossless), `fastpixel_images_crop` (bool), and
+     * `fastpixel_force_image_dimensions` (bool). Self-instantiates at
+     * require time. Hooks:
+     *  - `sanitize_option_fastpixel_images_optimization` — detects changes
+     *    to flip the internal `purge_all` flag.
+     *  - `fastpixel/tabs/loaded` (priority 11) — save handler.
+     *  - `fastpixel/settings_tab/purge_all` (priority 11) — propagates the
+     *    purge-all decision back to the main settings save.
+     */
     class FASTPIXEL_Tab_Images extends FASTPIXEL_UI_Tab
     {
 
+        /** @var string Tab slug used in URLs. */
         protected $slug = 'images';
+        /** @var int Order of the tab in the sidebar. */
         protected $order = 6;
+        /** @var bool Whether saving this tab should trigger a full cache purge. */
         protected $purge_all = false;
 
+        /**
+         * Localize the label, hook the sanitize/save/purge-all callbacks.
+         */
         public function __construct()
         {
             parent::__construct();
@@ -20,6 +44,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
             add_filter('fastpixel/settings_tab/purge_all', [$this, 'get_purge_all_status'], 11, 1);
         }
 
+        /**
+         * Register the three image-related options and their Settings API fields.
+         *
+         * @return void
+         */
         public function settings()
         {
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_images_optimization', ['type' => 'integer']);
@@ -68,6 +97,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
                 ]
             );
         }
+        /**
+         * Sanitize callback for `fastpixel_images_optimization`.
+         *
+         * Sets the internal purge-all flag when the value actually changes
+         * so that the wider settings save triggers a full cache purge.
+         *
+         * @param mixed  $value          Incoming value.
+         * @param string $option         Option name.
+         * @param mixed  $original_value Untouched original.
+         * @return mixed The value unchanged.
+         */
         public function sanitize_fastpixel_images_optimization_cb($value, $option, $original_value)
         {
             $old_value = $this->functions->get_option($option);
@@ -77,6 +117,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
             return $value;
         }
 
+        /**
+         * Render the compression-level radio selector.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_images_optimization_cb($args)
         {
             // Get the value of the setting we've registered with register_setting()
@@ -98,6 +144,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
             ], true);
         }
 
+        /**
+         * Render the `fastpixel_images_crop` checkbox.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_images_crop_cb($args) {
             // Get the value of the setting we've registered with register_setting()
             $crop = $this->functions->get_option('fastpixel_images_crop');
@@ -109,6 +161,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
             ], true);
         }
 
+        /**
+         * Render the `fastpixel_force_image_dimensions` checkbox.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_force_image_dimensions_cb($args)
         {
             // Get the value of the setting we've registered with register_setting()
@@ -121,6 +179,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
             ], true);
         }
 
+        /**
+         * Persist the three image options from a validated POST.
+         *
+         * @return void
+         */
         public function save_options() {
             if (!$this->validate_settings_save_request()) {
                 return;
@@ -134,6 +197,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Images')) {
             $this->functions->update_option('fastpixel_force_image_dimensions', $force_image_dimensions);
         }
 
+        /**
+         * Filter callback that ORs the tab's purge-all decision into the
+         * global `fastpixel/settings_tab/purge_all` flag.
+         *
+         * @param bool $status Incoming filter value.
+         * @return bool Effective purge-all decision.
+         */
         public function get_purge_all_status($status)
         {
             if ($status == true) {

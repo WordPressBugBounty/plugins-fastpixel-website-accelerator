@@ -1,19 +1,47 @@
 <?php
+/**
+ * Diagnostics test: permalink_structure is not 'plain'.
+ *
+ * FastPixel cannot generate correct cache files with plain query-string
+ * permalinks. On multisite the test is skipped and hidden from the
+ * diagnostics tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Permalinks')) {
-    class FASTPIXEL_Diag_Test_Wp_Permalinks extends FASTPIXEL_Diag_Test 
+    /**
+     * Concrete diagnostics test for the permalink structure.
+     */
+    class FASTPIXEL_Diag_Test_Wp_Permalinks extends FASTPIXEL_Diag_Test
     {
+        /**
+         * @var int
+         */
         protected $order_id = 14;
+
+        /**
+         * @var string
+         */
         protected $name = 'WordPress Permalinks';
 
+        /**
+         * Constructor.
+         */
         public function __construct()
         {
             parent::__construct();
         }
 
+        /**
+         * Passes when a non-plain permalink structure is configured. On
+         * multisite: auto-passes and hides itself from the diagnostics tab.
+         *
+         * @return void
+         */
         public function test() {
             if (is_multisite()) {
                 $this->passed = true;
@@ -28,6 +56,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Permalinks')) {
             $this->passed = true;
         }
 
+        /**
+         * @return void Populates $name with the localized label.
+         */
         public function l10n_name()
         {
             $this->name = esc_html__('WordPress Permalinks', 'fastpixel-website-accelerator');

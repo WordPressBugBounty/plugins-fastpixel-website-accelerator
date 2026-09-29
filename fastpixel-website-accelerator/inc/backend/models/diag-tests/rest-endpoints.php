@@ -1,22 +1,63 @@
 <?php
+/**
+ * Diagnostics test: self-request the FastPixel REST postback endpoint.
+ *
+ * Only runs on the FastPixel settings page (to avoid firing on every
+ * admin load). Uses wp_remote_post() with Basic Auth built from the
+ * dashboard API key. A HTTP 400 response with body "url parameter is
+ * missing" is treated as a green light (the endpoint is reachable but
+ * the request was intentionally malformed).
+ *
+ * Note: the file's `new FASTPIXEL_Diag_Test_Rest_Endpoints()` call is
+ * currently commented out — the test is not registered.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Rest_Endpoints')) {
+    /**
+     * Concrete diagnostics test for the REST postback endpoint.
+     */
     class FASTPIXEL_Diag_Test_Rest_Endpoints extends FASTPIXEL_Diag_Test
     {
+        /**
+         * @var int
+         */
         protected $order_id = 17;
+
+        /**
+         * @var string
+         */
         protected $name = 'Postback Endpoint';
+
+        /**
+         * @var string Cached REST callback URL.
+         */
         protected $rest_url = '';
+
+        /**
+         * @var FASTPIXEL_Functions
+         */
         protected $functions;
 
+        /**
+         * Constructor: resolves the functions singleton.
+         */
         public function __construct()
         {
             parent::__construct();
             $this->functions = FASTPIXEL_Functions::get_instance();
         }
 
+        /**
+         * Sends a self-request to the postback endpoint and inspects the
+         * response for the sentinel "url parameter is missing" 400.
+         *
+         * @return bool|void False on missing API key, void otherwise.
+         */
         public function test() {
             global $pagenow;
             //doing request only on diagnostics page
@@ -52,10 +93,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Rest_Endpoints')) {
                     $response = wp_remote_post($this->rest_url, $args);
                     if (is_wp_error($response)) {
                         FASTPIXEL_DEBUG::log('Endpoint test: error message', $response->get_error_message());
-                        if (($response->get_error_code() == 400) && $response->get_error_message() == 'url parameter is missing') {
-                            $this->passed = true;
-                            return;
-                        }
                         $this->passed = false;
                         return;
                     } else {
@@ -75,6 +112,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Rest_Endpoints')) {
             }
         }
 
+        /**
+         * Renders the endpoint status column: an "autofix" link when the
+         * request failed but an API key is configured, an explanatory
+         * message when the API key is missing, or true (green badge).
+         *
+         * @return string|bool HTML string, or true when the test passed.
+         */
         public function get_display() {
             $api_key = $this->functions->get_option('fastpixel_api_key');
             if ($this->passed == false && !empty($api_key)) {
@@ -87,6 +131,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Rest_Endpoints')) {
             return true; 
         }
 
+        /**
+         * @return void Sets $name to a localized label including the postback URL.
+         */
         public function l10n_name()
         {
             $this->rest_url = $this->functions->get_rest_callback_url();

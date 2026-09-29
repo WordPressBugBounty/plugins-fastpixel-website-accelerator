@@ -1,19 +1,53 @@
 <?php
+/**
+ * Taxonomy source for the cache-status admin table.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
+    /**
+     * Same shape as FASTPIXEL_Post_Types_Statuses but for taxonomy terms:
+     * exposes public taxonomies in the cache-status selector, paginates
+     * the term list, wires row-actions and the exclusion/purge filters.
+     *
+     * Self-instantiates at require time (bottom of file) when is_admin().
+     * Hooks:
+     *  - `init` — capture public taxonomies and generate the nonce.
+     *  - `fastpixel/status_page/options` (11) — add_option()
+     *  - `fastpixel/status_page/selected_post_type` (11) — selected()
+     *  - `fastpixel/status_page/get_statuses` (11) — status_page_get_statuses()
+     *  - `fastpixel/admin_bar/purge_this_button_exclude` (11)
+     *  - `fastpixel/backend/purge/single/object` (10)
+     *  - `fastpixel/backend/purge/single/permalink` (11) and its bulk twin
+     *  - `fastpixel/backend/purge/single/title` (11)
+     *  - `fastpixel/backend/purge/single/reset_type` (11)
+     *  - `fastpixel/backend/purge/post_type_name` (11)
+     *  - `fastpixel/backend/bulk/type` (11)
+     *  - `fastpixel/backend/delete/single/permalink` (11)
+     */
     class FASTPIXEL_Taxonomies_Statuses {
+        /** @var FASTPIXEL_Backend_Functions Shared helpers. */
         protected $be_functions;
+        /** @var FASTPIXEL_Functions Options accessor. */
         protected $functions;
+        /** @var string Type label used by the shared filter dispatch. */
         protected $type = 'taxonomies';
+        /** @var array<string,\WP_Taxonomy> Public taxonomies keyed by name. */
         protected $taxonomies = [];
+        /** @var int Total count of terms in the currently selected taxonomy. */
         protected $total_items = 1;
+        /** @var int Total pages for the currently selected taxonomy. */
         protected $total_pages = 1;
+        /** @var string Cached `cache_status_nonce`. */
         protected $nonce;
+        /** @var string Taxonomy slug currently active on the status page. */
         protected $selected_taxonomy;
 
+        /** Register every filter this class participates in. */
         public function __construct() {
             $this->be_functions = FASTPIXEL_Backend_Functions::get_instance();
             $this->functions = FASTPIXEL_Functions::get_instance();
@@ -41,6 +75,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             add_filter('fastpixel/backend/delete/single/permalink', [$this, 'backend_single_permalink'], 11, 2);
         }
 
+        /**
+         * `fastpixel/status_page/selected_post_type` action: activate this
+         * source for the given taxonomy by registering the list/render
+         * filters and localizing the JS status object.
+         *
+         * @param string $post_type Slug of the selected taxonomy.
+         * @return false|null
+         */
         public function selected($post_type) {
             if (!in_array($post_type, array_keys($this->taxonomies))) {
                 return false;
@@ -66,9 +108,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             });
         }
 
+        /** Passthrough — taxonomy list uses the same page size setting. */
         public function posts_per_page($posts_per_page) {
             return $posts_per_page;
         }
+
+        /**
+         * `fastpixel/status_page/options` callback: append the "Taxonomies"
+         * <optgroup> to the selector.
+         *
+         * @param string $options
+         * @param string $selected
+         * @return string
+         */
         public function add_option($options, $selected) {
             $opts = '<optgroup label="' . esc_html__('Taxonomies', 'fastpixel-website-accelerator') . '">';
             foreach($this->taxonomies as $taxonomy) {
@@ -78,6 +130,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $options . $opts;
         }
 
+        /**
+         * `fastpixel/status_page/posts_list` callback: paginate the terms
+         * of the selected taxonomy using WP_Term_Query and get_terms(),
+         * building a row for each.
+         *
+         * @param array $list Existing rows.
+         * @param array $args (post_type, current_page, posts_per_page, orderby, order).
+         * @return array
+         */
         public function get_list($list, $args) {
             if ($args['post_type'] != $this->selected_taxonomy) {
                 return [];
@@ -122,20 +183,36 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $list;
         }
 
+        /** @return int */
         public function total_items($total_items)
         {
             return $this->total_items;
         }
 
+        /** @return int */
         public function total_pages($total_pages)
         {
             return $this->total_pages;
         }
 
+        /**
+         * `fastpixel/status_page/column_url` passthrough.
+         *
+         * @return string
+         */
         public function column_url($text, $item) {
             return $text;
         }
 
+        /**
+         * `fastpixel/status_page/row_actions` callback: build the
+         * Preview/Edit/Cache Now (or Purge)/Toggle exclusion/Delete cached
+         * links for a term row.
+         *
+         * @param array $actions
+         * @param array $item
+         * @return array
+         */
         public function row_actions($actions, $item) {
             //setting links
             if (empty($item['ID'])) {
@@ -191,6 +268,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $actions;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/object` callback: return the
+         * WP_Term that the backend purge routines should operate on when
+         * this class handles the request.
+         *
+         * @param mixed $object Existing resolved object.
+         * @param array $args
+         * @return \WP_Term|false
+         */
         //purge action for terms
         public function backend_purge_single_object($object = false, $args = [])
         {
@@ -205,6 +291,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return get_term($args['id']);
         }
 
+        /**
+         * `fastpixel/backend/purge/single/permalink` (+ delete twin)
+         * callback: resolve the term link for the current row.
+         *
+         * @param string $permalink
+         * @param array  $args
+         * @return string
+         */
         public function backend_single_permalink($permalink, $args) {
             if (!empty($args['type']) && $args['type'] == $this->type) {
                 if (in_array($args['selected_of_type'], array_keys($this->taxonomies))) {
@@ -215,6 +309,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $permalink;
         }
 
+        /**
+         * `fastpixel/backend/bulk/purge_single` callback: bulk twin of
+         * backend_single_permalink().
+         *
+         * @param string $permalink_to_reset
+         * @param array  $args
+         * @return string
+         */
         public function backend_bulk_single_permalink($permalink_to_reset, $args)
         {
             if (in_array($args['selected_of_type'], array_keys($this->taxonomies))) {
@@ -224,6 +326,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $permalink_to_reset;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/reset_type` callback: always uses
+         * the id-based reset when this class owns the row.
+         *
+         * @param string $type
+         * @param array  $args
+         * @return string
+         */
         public function backend_cache_reset_type($type, $args)
         {
             if (!empty($args['type']) && $args['type'] == $this->type) {
@@ -234,6 +344,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $type;
         }
 
+        /**
+         * `fastpixel/backend/bulk/reset_type` callback: bulk twin.
+         *
+         * @param string $type
+         * @param array  $args
+         * @return string
+         */
         public function backend_bulk_cache_reset_type($type, $args)
         {
             if (!empty($args['selected_of_type']) && in_array($args['selected_of_type'], array_keys($this->taxonomies))) {
@@ -243,6 +360,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $type;
         }
 
+        /**
+         * `fastpixel/backend/bulk/type` callback: label the current bulk
+         * operation as "taxonomies" when the selected type is a public
+         * taxonomy.
+         *
+         * @param string $type
+         * @param array  $args
+         * @return string
+         */
         public function backend_bulk_statuses_type($type, $args)
         {
             if (!empty($type)) {
@@ -254,6 +380,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $type;
         }
 
+        /**
+         * `fastpixel/status_page/get_statuses` callback used by the AJAX
+         * status refresh for taxonomy terms.
+         *
+         * @param array $items
+         * @param array $args
+         * @return array
+         */
         public function status_page_get_statuses($items, $args)
         {
             if (!empty($args['type']) && $args['type'] == $this->type) {
@@ -274,6 +408,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $items;
         }
 
+        /**
+         * `fastpixel/backend/purge/single/title` callback: format the
+         * "Taxonomy 'foo'" title used in the success/error notice.
+         *
+         * @param string $title
+         * @param array  $args
+         * @return string
+         */
         public function backend_purge_single_taxonomy_title($title, $args)
         {
             if (!empty($args['type']) && $args['type'] == $this->type) {
@@ -291,6 +433,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $title;
         }
 
+        /**
+         * `fastpixel/backend/purge/post_type_name` callback: format the
+         * lower-cased singular/plural taxonomy label used in the notice.
+         *
+         * @param string $name
+         * @param array  $args {@type int $count}
+         * @return string
+         */
         public function backend_post_type_name($name, $args)
         {
             if (in_array($args['selected_of_type'], array_keys($this->taxonomies))) {
@@ -309,6 +459,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
             return $name;
         }
 
+        /**
+         * @param string $url
+         * @return bool Whether the URL's normalized path is listed in the
+         *              `fastpixel_exclusions` option.
+         */
         protected function is_url_excluded_via_option($url)
         {
             $path = '';

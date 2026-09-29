@@ -10,8 +10,8 @@
  */
 
 /*
- * !!! Memcached has an unresolved edge case for group versioning. See details by searching for !!!
- * in rare cases, if a group version is removed from internal cache and older versions (2 or 1) still exist in there, they might be reused.
+ * Group version numbers are random, never 1, 2, 3. If memcached drops one to free
+ * memory, the replacement cannot land on a number whose old keys are still stored.
  *
  * It still might be fragile when dealing with derived key fallbacks. (reffering to transient fallbacks)
  * */
@@ -23,9 +23,8 @@
  * - multiste aware namespacing
  * - memcached group versioning (for flush)
  * - optional DB transient fallback
- * - debug and safety feature flags
+ * - debug feature flag
  *     - FASTPIXEL_CACHE_DEBUG
- *     - FASTPIXEL_CACHE_SAFE_MODE
  *
  * primary file: object-cache.php (this file)
  * */
@@ -56,7 +55,6 @@ $fastpixel_oc_settings = [
     'default_ttl' => '%%FASTPIXEL_OC_TTL%%',
     'cache_wp_admin' => '%%FASTPIXEL_OC_CACHE_WP_ADMIN%%',
     'store_transients' => '%%FASTPIXEL_OC_STORE_TRANSIENTS%%',
-    'safe_mode' => '%%FASTPIXEL_OC_SAFE_MODE%%',
     'key_salt' => '%%FASTPIXEL_OC_KEY_SALT%%',
     'global_groups' => '%%FASTPIXEL_OC_GLOBAL_GROUPS%%',
     'non_persistent_groups' => '%%FASTPIXEL_OC_NON_PERSISTENT_GROUPS%%',
@@ -268,9 +266,23 @@ if (!function_exists('wp_cache_reset')) {
     }
 }
 if (!class_exists('WP_Object_Cache')) {
+    /**
+     * Drop-in replacement for WordPress' WP_Object_Cache.
+     *
+     * Layered runtime + persistent (redis/memcached) cache with per-group namespacing,
+     * multisite awareness, memcached group versioning, and an optional wp_options
+     * transient fallback when the persistent backend is unreachable.
+     *
+     * See the leading file comment for the key-composition layout and the
+     * FASTPIXEL_CACHE_DEBUG feature flag.
+     *
+     * @package FASTPIXEL
+     */
     class WP_Object_Cache
     {
+        /** @var array In-process (runtime) cache indexed by derived key. */
         protected $cache = [];
+        /** @var string[] Groups shared across all sites of a multisite install. */
         protected $global_groups = [
             'users',
             'userlogins',
@@ -289,41 +301,81 @@ if (!class_exists('WP_Object_Cache')) {
             'global-posts',
             'global-cache-test',
         ];
+        /** @var string[] Groups that must never hit the persistent backend. */
         protected $non_persistent_groups = ['comment', 'counts', 'plugins', 'wc_session_id'];
+        /** @var int Total cache hits (runtime + persistent). */
         protected $cache_hits = 0;
+        /** @var int Hits served from the in-process runtime cache. */
         protected $runtime_hits = 0;
+        /** @var int Hits served from the persistent backend (or transient fallback). */
         protected $persistent_hits = 0;
+        /** @var int Number of cache misses. */
         protected $cache_misses = 0;
+        /** @var int Reserved counter for cache call totals. */
         protected $cache_calls = 0;
+        /** @var float Reserved accumulator for time spent in cache calls. */
         protected $cache_time = 0.0;
+        /** @var string Multisite network prefix (e.g. `network-1` or single-site table prefix). */
         protected $network_prefix = '';
+        /** @var string Prefix for keys shared across a network (`<network>:global`). */
         protected $global_prefix = '';
+        /** @var string Prefix for keys scoped to the current blog (`<network>:blog-<id>`). */
         protected $blog_prefix = '';
+        /** @var string Optional per-site salt prepended to every derived key (empty or `<salt>:`). */
         protected $key_salt = '';
+        /** @var array<string,int> Cached memcached group versions keyed by `prefix|group`. */
         protected $group_versions = [];
 
+        /** @var string Backend method, `redis` or `memcached`. */
         protected $method = 'redis';
+        /** @var string Backend host (TCP host or unix socket path). */
         protected $host = '127.0.0.1';
+        /** @var int Backend port (0 for unix socket). */
         protected $port = 6379;
+        /** @var string Backend username (SASL/ACL). */
         protected $username = '';
+        /** @var string Backend password (SASL/ACL). */
         protected $password = '';
+        /** @var int Redis database index (SELECT); ignored for memcached. */
         protected $dbid = 0;
+        /** @var bool Use persistent connections (pconnect / persistent memcached id). */
         protected $persistent = false;
+        /** @var int Default TTL in seconds when caller passes 0. */
         protected $default_ttl = 360;
+        /** @var float Redis connect timeout in seconds. */
         protected $redis_connect_timeout = 1.0;
+        /** @var float Redis read timeout in seconds (0 = phpredis default). */
         protected $redis_read_timeout = 0.0;
+        /** @var bool When true, allow full FLUSHDB even without a key_salt scope. */
         protected $allow_unsafe_flushdb = false;
+        /** @var bool When false, back-end operations are skipped in wp-admin requests. */
         protected $cache_wp_admin = true;
+        /** @var bool When true, transient fallback via wp_options is enabled. */
         protected $store_transients = true;
-        protected $safe_mode = false;
+        /** @var bool Debug logging via error_log() when true. */
         protected $debug_enabled = false;
+        /** @var string|null Last observed backend health status (`up`, `down`, or null). */
         protected $last_backend_health = null;
 
+        /** @var bool True once a working connection to the persistent backend exists. */
         protected $connected = false;
+        /** @var Redis|null Live phpredis client, or null when not connected. */
         protected $redis = null;
+        /** @var Memcached|null Live Memcached client, or null when not connected. */
         protected $memcached = null;
+        /** @var string Last backend error message (empty on success). */
         protected $last_error = '';
 
+        /**
+         * Normalizes the injected settings, sets up prefixes and immediately attempts to
+         * connect to the persistent backend.
+         *
+         * Also honours the FASTPIXEL_CACHE_DEBUG constant as an override for `debug`,
+         * and imports any pre-registered global / non-persistent groups from $GLOBALS.
+         *
+         * @param array $settings Normalized settings (see the $fastpixel_oc_settings array
+         *                        at the top of this file). Missing keys fall back to defaults.
+         */
         public function __construct(array $settings = [])
         {
             $this->method = $this->normalize_method($settings['method'] ?? 'redis');
@@ -339,7 +391,6 @@ if (!class_exists('WP_Object_Cache')) {
             $this->allow_unsafe_flushdb = !empty($settings['allow_unsafe_flushdb']) || !empty($settings['allow_flushdb']);
             $this->cache_wp_admin = !empty($settings['cache_wp_admin']);
             $this->store_transients = !empty($settings['store_transients']);
-            $this->safe_mode = !empty($settings['safe_mode']) || (defined('FASTPIXEL_CACHE_SAFE_MODE') && FASTPIXEL_CACHE_SAFE_MODE);
             $this->debug_enabled = !empty($settings['debug']) || (defined('FASTPIXEL_CACHE_DEBUG') && FASTPIXEL_CACHE_DEBUG);
 
             if (array_key_exists('global_groups', $settings)) {
@@ -376,11 +427,21 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * @return string Last recorded backend error message, or an empty string.
+         */
         public function get_last_error()
         {
             return (string) $this->last_error;
         }
 
+        /**
+         * Performs an active health check against the currently configured backend
+         * (redis PING or memcached getVersion) and records the result via
+         * update_backend_health() so status transitions are logged.
+         *
+         * @return bool True when the backend answered successfully.
+         */
         public function is_healthy(): bool
         {
             if (!$this->connected) {
@@ -404,7 +465,19 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
-        
+
+        /**
+         * Adds a value to the cache only if the derived key does not already exist.
+         *
+         * Honours wp_suspend_cache_addition(), the three scenarios below, and mirrors
+         * successful writes to the runtime cache.
+         *
+         * @param string     $key        Raw key (pre-derivation).
+         * @param mixed      $value      Value to store.
+         * @param string     $group      Cache group; empty string is normalized to 'default'.
+         * @param int        $expiration TTL in seconds (0 = default_ttl).
+         * @return bool True on success, false if the key exists or the backend rejected the add.
+         */
         // add object in database (adds only if the key doesn't already exist)
         public function add($key, $value, $group = 'default', $expiration = 0)
         {
@@ -460,6 +533,14 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Batch add() variant.
+         *
+         * @param array  $data       Map of key => value.
+         * @param string $group      Cache group.
+         * @param int    $expiration TTL in seconds.
+         * @return array<string,bool> Per-key add() result.
+         */
         public function add_multiple(array $data, $group = 'default', $expiration = 0)
         {
             $results = [];
@@ -469,6 +550,15 @@ if (!class_exists('WP_Object_Cache')) {
             return $results;
         }
 
+        /**
+         * Replaces an existing value; fails when the key does not exist yet.
+         *
+         * @param string $key        Raw key.
+         * @param mixed  $value      New value.
+         * @param string $group      Cache group.
+         * @param int    $expiration TTL in seconds.
+         * @return bool True on success, false when the key is missing or the backend rejected the write.
+         */
         // replace item in database
         public function replace($key, $value, $group = 'default', $expiration = 0)
         {
@@ -522,6 +612,17 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Main write entry point. Stores the value in the persistent backend when the
+         * group is persistent, else falls back to the wp_options transient store when
+         * eligible, else keeps the value in the runtime cache only.
+         *
+         * @param string $key        Raw key.
+         * @param mixed  $value      Value to store.
+         * @param string $group      Cache group.
+         * @param int    $expiration TTL in seconds.
+         * @return bool True on success.
+         */
         public function set($key, $value, $group = 'default', $expiration = 0)
         {
             /*
@@ -567,6 +668,14 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Batch set() variant.
+         *
+         * @param array  $data       Map of key => value.
+         * @param string $group      Cache group.
+         * @param int    $expiration TTL in seconds.
+         * @return array<string,bool> Per-key set() result.
+         */
         public function set_multiple(array $data, $group = 'default', $expiration = 0)
         {
             $results = [];
@@ -576,6 +685,16 @@ if (!class_exists('WP_Object_Cache')) {
             return $results;
         }
 
+        /**
+         * Main read entry point. Checks the runtime cache first unless $force is true,
+         * then the persistent backend, then the transient fallback.
+         *
+         * @param string $key   Raw key.
+         * @param string $group Cache group.
+         * @param bool   $force Bypass the runtime cache when true.
+         * @param bool   $found Out-param set to true on any hit, false on miss.
+         * @return mixed Cached value, or false on miss.
+         */
         // base function for getting a value
         public function get($key, $group = 'default', $force = false, &$found = null)
         {
@@ -628,6 +747,15 @@ if (!class_exists('WP_Object_Cache')) {
             $this->add_to_internal_cache($derived_key, $value);
             return $value;
         }
+        /**
+         * Batch get() variant that uses the backend's native multi-get where available
+         * (memcached::getMulti, redis::mget) and falls back to per-key persist_get otherwise.
+         *
+         * @param string[] $keys  List of raw keys (from a single group).
+         * @param string   $group Cache group.
+         * @param bool     $force Bypass the runtime cache when true.
+         * @return array<string,mixed>|false Map key => value/false, or false when $keys is not an array.
+         */
         public function get_multiple($keys, $group = 'default', $force = false)
         {
             if (!is_array($keys)) {
@@ -753,6 +881,13 @@ if (!class_exists('WP_Object_Cache')) {
             return $results;
         }
 
+        /**
+         * Legacy multi-group fetch: iterates each group -> keys pair and returns a flat
+         * map indexed by derived key. Prefer get_multiple() for new code.
+         *
+         * @param array<string,string[]> $groups Map of group => key list.
+         * @return array<string,mixed>|false Map derived_key => value, or false on invalid input.
+         */
         public function get_multi($groups)
         {
             // simply calls get multiple times, get_multiple is recommended
@@ -771,6 +906,15 @@ if (!class_exists('WP_Object_Cache')) {
             return $results;
         }
 
+        /**
+         * Deletes a key from the runtime cache and, when applicable, the persistent
+         * backend or wp_options transient store.
+         *
+         * @param string $key   Raw key.
+         * @param string $group Cache group.
+         * @param int    $time  Deprecated; kept for WP signature parity.
+         * @return bool True when the delete succeeded (or the key was absent).
+         */
         // delete from persistent and internal
         public function delete($key, $group = 'default', $time = 0)
         {
@@ -799,6 +943,13 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Batch delete() variant.
+         *
+         * @param string[] $keys  Raw keys.
+         * @param string   $group Cache group.
+         * @return array<string,bool> Per-key delete() result.
+         */
         public function delete_multiple(array $keys, $group = 'default')
         {
             // call delete many times
@@ -809,6 +960,12 @@ if (!class_exists('WP_Object_Cache')) {
             return $results;
         }
 
+        /**
+         * Empties both the runtime cache and the persistent backend (scoped by key_salt
+         * where possible; see persist_flush() for the redis SCAN vs FLUSHDB decision).
+         *
+         * @return bool True on success.
+         */
         // flush all
         public function flush()
         {
@@ -821,6 +978,15 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Flushes all keys of a single group.
+         *
+         * For memcached, versioning is used (bump_group_version); for redis, a SCAN-based
+         * pattern delete is issued via persist_flush_group_redis().
+         *
+         * @param string $group Cache group.
+         * @return bool True on success (or when the group is non-persistent).
+         */
         public function flush_group($group)
         {
             $group = $this->sanitize_key_part($this->normalize_group($group));
@@ -835,7 +1001,7 @@ if (!class_exists('WP_Object_Cache')) {
             // flush that group version by incrementing it. (see the method for more details)
             if ($this->method === 'memcached') {
                 if (!$this->connected || !($this->memcached instanceof Memcached)) {
-                    if ($this->safe_mode || !$this->reconnect_backend('flush_group_memcached')) {
+                    if (!$this->reconnect_backend('flush_group_memcached')) {
                         return false;
                     }
                 }
@@ -845,7 +1011,7 @@ if (!class_exists('WP_Object_Cache')) {
             // simply flush it using API
             if ($this->method === 'redis') {
                 if (!$this->connected || !($this->redis instanceof Redis)) {
-                    if ($this->safe_mode || !$this->reconnect_backend('flush_group_redis')) {
+                    if (!$this->reconnect_backend('flush_group_redis')) {
                         return false;
                     }
                 }
@@ -855,12 +1021,27 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * Empties only the in-process runtime cache (`$this->cache`) without touching
+         * the persistent backend.
+         *
+         * @return bool Always true.
+         */
         public function flush_runtime()
         {
             $this->cache = [];
             return true;
         }
 
+        /**
+         * Atomically increments a numeric key on the backend (INCR/increment) or the
+         * runtime cache when the group is non-persistent.
+         *
+         * @param string $key    Raw key.
+         * @param int    $offset Amount to add.
+         * @param string $group  Cache group.
+         * @return int|false Resulting value, or false on backend failure.
+         */
         public function increment($key, $offset = 1, $group = 'default')
         {
             // incrementing is an atomic operation, that's why it's supported as an abstract layer here
@@ -888,11 +1069,27 @@ if (!class_exists('WP_Object_Cache')) {
             return $value;
         }
 
+        /**
+         * Alias for increment() (WP API compatibility).
+         *
+         * @param string $key    Raw key.
+         * @param int    $offset Amount to add.
+         * @param string $group  Cache group.
+         * @return int|false
+         */
         public function incr($key, $offset = 1, $group = 'default')
         {
             return $this->increment($key, $offset, $group);
         }
 
+        /**
+         * Atomic decrement counterpart to increment().
+         *
+         * @param string $key    Raw key.
+         * @param int    $offset Amount to subtract.
+         * @param string $group  Cache group.
+         * @return int|false
+         */
         public function decrement($key, $offset = 1, $group = 'default')
         {
             // same as increment but decrement
@@ -918,11 +1115,26 @@ if (!class_exists('WP_Object_Cache')) {
             return $value;
         }
 
+        /**
+         * Alias for decrement() (WP API compatibility).
+         *
+         * @param string $key    Raw key.
+         * @param int    $offset Amount to subtract.
+         * @param string $group  Cache group.
+         * @return int|false
+         */
         public function decr($key, $offset = 1, $group = 'default')
         {
             return $this->decrement($key, $offset, $group);
         }
 
+        /**
+         * Repoints the blog / network prefixes to a different site of the multisite
+         * install so subsequent key derivations target the requested blog.
+         *
+         * @param int $blog_id Target blog id.
+         * @return bool True on success, false on non-multisite installs.
+         */
         public function switch_to_blog($blog_id)
         {
             // feature that allows storing keys on a specific site
@@ -962,6 +1174,12 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Registers additional groups as global (shared across network sites).
+         *
+         * @param string|string[] $groups Group name or list of group names.
+         * @return void
+         */
         public function add_global_groups($groups)
         {
             $groups = $this->normalize_list($groups);
@@ -970,6 +1188,12 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * Registers additional groups as non-persistent (never sent to the backend).
+         *
+         * @param string|string[] $groups Group name or list of group names.
+         * @return void
+         */
         public function add_non_persistent_groups($groups)
         {
             $groups = $this->normalize_list($groups);
@@ -978,11 +1202,21 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * Legacy WP API alias for flush_runtime().
+         *
+         * @return bool Always true.
+         */
         public function reset()
         {
             return $this->flush_runtime();
         }
 
+        /**
+         * Returns a snapshot of counters (hits, misses, runtime bytes, ratio).
+         *
+         * @return array<string,mixed>
+         */
         // very usefull for debugging
         public function stats()
         {
@@ -1007,6 +1241,12 @@ if (!class_exists('WP_Object_Cache')) {
             ];
         }
 
+        /**
+         * Rich variant of stats() that also exposes the global / non-persistent group
+         * lists. Returned as an object to match WP's WP_Object_Cache::info() shape.
+         *
+         * @return object
+         */
         // aslo very usefull for debugging
         public function info()
         {
@@ -1026,6 +1266,12 @@ if (!class_exists('WP_Object_Cache')) {
             ];
         }
 
+        /**
+         * Populates $network_prefix / $global_prefix / $blog_prefix based on the current
+         * multisite context. Falls back to $table_prefix (or 'wp') on single-site.
+         *
+         * @return void
+         */
         protected function setup_prefixes()
         {
             // construct network prefixes for a key
@@ -1075,6 +1321,16 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * Establishes a connection to the configured persistent backend.
+         *
+         * When $this->cache_wp_admin is false and the request is an admin one, the
+         * connection is skipped unless $force_admin is true (used by maintenance
+         * operations that must still invalidate keys).
+         *
+         * @param bool $force_admin When true, bypass the admin-disabled short-circuit.
+         * @return void
+         */
         protected function connect($force_admin = false)
         {
             /*
@@ -1128,6 +1384,9 @@ if (!class_exists('WP_Object_Cache')) {
             $this->connect_redis($host, $port, $is_socket);
         }
 
+        /**
+         * @return bool True when the current request is an admin request.
+         */
         protected function is_admin_context()
         {
             $is_admin = (defined('WP_ADMIN') && WP_ADMIN);
@@ -1157,6 +1416,16 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * Connects to a redis server (persistent or non-persistent), authenticates,
+         * selects the DB, validates a PING and records the result in $this->connected
+         * and $this->redis. Retries up to twice.
+         *
+         * @param string $host      TCP host or unix socket path (without the `unix://` prefix).
+         * @param int    $port      TCP port (0 for unix socket).
+         * @param bool   $is_socket True when $host refers to a unix socket.
+         * @return void
+         */
         protected function connect_redis($host, $port, $is_socket)
         {
             if (!class_exists('Redis')) {
@@ -1170,12 +1439,11 @@ if (!class_exists('WP_Object_Cache')) {
             $this->connected = false;
             $this->redis = null;
 
-            $max_retries = $this->safe_mode ? 0 : 2;
+            $max_retries = 2;
             $timeout = $this->redis_connect_timeout > 0 ? $this->redis_connect_timeout : 1.0;
             $read_timeout = $this->redis_read_timeout > 0 ? $this->redis_read_timeout : 0.0;
             $persistent_id = $this->build_redis_persistent_id($host, $port, $is_socket);
 
-            // safe mode reffers to simple and predictable.
             for ($attempt = 0; $attempt <= $max_retries; $attempt++) {
                 if ($attempt > 0) {
                     $this->log_retry_attempt('connect_redis', $attempt + 1, $max_retries + 1);
@@ -1219,15 +1487,8 @@ if (!class_exists('WP_Object_Cache')) {
                         throw new RuntimeException('Redis database selection failed.');
                     }
 
-                    if ($this->safe_mode) {
-                        $ping = $redis->ping();
-                        if ($ping === false) {
-                            throw new RuntimeException('Redis ping failed in safe mode.');
-                        }
-                    } else {
-                        if (!$this->validate_redis_ping($redis)) {
-                            throw new RuntimeException('Redis ping validation failed.');
-                        }
+                    if (!$this->validate_redis_ping($redis)) {
+                        throw new RuntimeException('Redis ping validation failed.');
                     }
 
                     $this->redis = $redis;
@@ -1250,6 +1511,16 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * Connects to a memcached server (persistent or non-persistent) and configures
+         * timeouts, failure limits, SASL auth and server-list hygiene. Records the
+         * result in $this->connected and $this->memcached.
+         *
+         * @param string $host      TCP host or unix socket path.
+         * @param int    $port      TCP port (0 for unix socket).
+         * @param bool   $is_socket True when $host refers to a unix socket.
+         * @return void
+         */
         protected function connect_memcached($host, $port, $is_socket)
         {
             // Memcached intialization
@@ -1275,102 +1546,75 @@ if (!class_exists('WP_Object_Cache')) {
                 // port (host:port or socket)
                 $server_port = $is_socket ? 0 : (int) $port;
 
-                if ($this->safe_mode) {
-                    $server_list = $memcached->getServerList();
-                    if (!is_array($server_list)) {
-                        $server_list = [];
-                    }
+                // SET OPTIONS
+                if (defined('Memcached::OPT_CONNECT_TIMEOUT')) {
+                    $memcached->setOption(Memcached::OPT_CONNECT_TIMEOUT, 1000);
+                }
+                if (defined('Memcached::OPT_RETRY_TIMEOUT')) {
+                    $memcached->setOption(Memcached::OPT_RETRY_TIMEOUT, 1);
+                }
+                if (defined('Memcached::OPT_SERVER_FAILURE_LIMIT')) {
+                    $memcached->setOption(Memcached::OPT_SERVER_FAILURE_LIMIT, 1);
+                }
+                if (defined('Memcached::OPT_REMOVE_FAILED_SERVERS')) {
+                    $memcached->setOption(Memcached::OPT_REMOVE_FAILED_SERVERS, true);
+                }
+                // I/O non-blocking. ( inner details for the sever )
+                if (defined('Memcached::OPT_NO_BLOCK')) {
+                    $memcached->setOption(Memcached::OPT_NO_BLOCK, true);
+                }
+                // activates Nagle algorithm, for efficiency
+                if (defined('Memcached::OPT_TCP_NODELAY')) {
+                    $memcached->setOption(Memcached::OPT_TCP_NODELAY, true);
+                }
 
-                    // add servers if it misses
-                    //
-                    // memcached_server_list_has_expected verifies if the client memcached exists in that server already
-                    if (!$this->memcached_server_list_has_expected($server_list, $host, $server_port)) {
-                        if (!$memcached->addServer($host, $server_port)) {
-                            $this->last_error = 'Memcached addServer failed in safe mode.';
-                            $this->connected = false;
-                            $this->update_backend_health(false, 'memcached-safe-mode-addserver-failed');
-                            return;
-                        }
-                    }
-
-                    // health check
-                    if (!$this->memcached_is_healthy($memcached)) {
-                        $this->last_error = 'Memcached server not responding in safe mode.';
+                
+                if ($this->username !== '' || $this->password !== '') {
+                    // login via sasl
+                    if (method_exists($memcached, 'setSaslAuthData') && defined('Memcached::OPT_BINARY_PROTOCOL')) {
+                        $memcached->setOption(Memcached::OPT_BINARY_PROTOCOL, true);
+                        $memcached->setSaslAuthData($this->username, $this->password);
+                    } else {
+                        $this->last_error = 'Memcached SASL auth not supported.';
                         $this->connected = false;
-                        $this->update_backend_health(false, 'memcached-safe-mode-health-failed');
+                        $this->update_backend_health(false, 'memcached-sasl-unsupported');
                         return;
                     }
-                } else {
-                    // SET OPTIONS
-                    if (defined('Memcached::OPT_CONNECT_TIMEOUT')) {
-                        $memcached->setOption(Memcached::OPT_CONNECT_TIMEOUT, 1000);
-                    }
-                    if (defined('Memcached::OPT_RETRY_TIMEOUT')) {
-                        $memcached->setOption(Memcached::OPT_RETRY_TIMEOUT, 1);
-                    }
-                    if (defined('Memcached::OPT_SERVER_FAILURE_LIMIT')) {
-                        $memcached->setOption(Memcached::OPT_SERVER_FAILURE_LIMIT, 1);
-                    }
-                    if (defined('Memcached::OPT_REMOVE_FAILED_SERVERS')) {
-                        $memcached->setOption(Memcached::OPT_REMOVE_FAILED_SERVERS, true);
-                    }
-                    // I/O non-blocking. ( inner details for the sever )
-                    if (defined('Memcached::OPT_NO_BLOCK')) {
-                        $memcached->setOption(Memcached::OPT_NO_BLOCK, true);
-                    }
-                    // activates Nagle algorithm, for efficiency
-                    if (defined('Memcached::OPT_TCP_NODELAY')) {
-                        $memcached->setOption(Memcached::OPT_TCP_NODELAY, true);
-                    }
+                }
 
-                    
-                    if ($this->username !== '' || $this->password !== '') {
-                        // login via sasl
-                        if (method_exists($memcached, 'setSaslAuthData') && defined('Memcached::OPT_BINARY_PROTOCOL')) {
-                            $memcached->setOption(Memcached::OPT_BINARY_PROTOCOL, true);
-                            $memcached->setSaslAuthData($this->username, $this->password);
-                        } else {
-                            $this->last_error = 'Memcached SASL auth not supported.';
-                            $this->connected = false;
-                            $this->update_backend_health(false, 'memcached-sasl-unsupported');
-                            return;
-                        }
-                    }
+                // server_list 
+                $server_list = $memcached->getServerList();
+                if (!is_array($server_list)) {
+                    $server_list = [];
+                }
 
-                    // server_list 
-                    $server_list = $memcached->getServerList();
-                    if (!is_array($server_list)) {
-                        $server_list = [];
-                    }
+                // has_expected => the server we want along others
+                // only_expected => only server we want
+                $has_expected_server = $this->memcached_server_list_has_expected($server_list, $host, $server_port);
+                $has_only_expected = $this->memcached_server_list_only_expected($server_list, $host, $server_port);
 
-                    // has_expected => the server we want along others
-                    // only_expected => only server we want
-                    $has_expected_server = $this->memcached_server_list_has_expected($server_list, $host, $server_port);
-                    $has_only_expected = $this->memcached_server_list_only_expected($server_list, $host, $server_port);
+                // if list is wrong, we reset server list
+                if (!$has_only_expected && method_exists($memcached, 'resetServerList')) {
+                    $memcached->resetServerList();
+                    $server_list = [];
+                    $has_expected_server = false;
+                }
 
-                    // if list is wrong, we reset server list
-                    if (!$has_only_expected && method_exists($memcached, 'resetServerList')) {
-                        $memcached->resetServerList();
-                        $server_list = [];
-                        $has_expected_server = false;
-                    }
-
-                    if (!$has_expected_server) {
-                        // add our server
-                        if (!$memcached->addServer($host, $server_port)) {
-                            $this->last_error = 'Memcached addServer failed.';
-                            $this->connected = false;
-                            $this->update_backend_health(false, 'memcached-addserver-failed');
-                            return;
-                        }
-                    }
-
-                    if (!$this->memcached_is_healthy($memcached)) {
-                        $this->last_error = 'Memcached server not responding.';
+                if (!$has_expected_server) {
+                    // add our server
+                    if (!$memcached->addServer($host, $server_port)) {
+                        $this->last_error = 'Memcached addServer failed.';
                         $this->connected = false;
-                        $this->update_backend_health(false, 'memcached-health-failed');
+                        $this->update_backend_health(false, 'memcached-addserver-failed');
                         return;
                     }
+                }
+
+                if (!$this->memcached_is_healthy($memcached)) {
+                    $this->last_error = 'Memcached server not responding.';
+                    $this->connected = false;
+                    $this->update_backend_health(false, 'memcached-health-failed');
+                    return;
                 }
 
                 $this->memcached = $memcached;
@@ -1385,18 +1629,31 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * @param string $group Cache group.
+         * @return bool True when the backend is connected AND the group is not in the
+         *              non-persistent list.
+         */
         // makes sure the connection to external cache is valid and the group is persistent
         protected function should_persist($group)
         {
             return $this->connected && !$this->is_non_persistent_group($group);
         }
 
+        /**
+         * @param string $group Cache group.
+         * @return bool True when the group is registered as non-persistent.
+         */
         protected function is_non_persistent_group($group)
         {
             $group = $this->sanitize_key_part($group);
             return in_array($group, $this->non_persistent_groups, true);
         }
 
+        /**
+         * @param string|null $group Cache group; empty/null becomes 'default'.
+         * @return string
+         */
         protected function normalize_group($group)
         {
             if ($group === '' || $group === null) {
@@ -1405,6 +1662,16 @@ if (!class_exists('WP_Object_Cache')) {
             return $group;
         }
 
+        /**
+         * Composes the fully derived cache key: `<key_salt><scope_prefix><group>[:<version>]:<key>`.
+         *
+         * For memcached, the group version segment is inserted so bumping the version
+         * transparently invalidates every previous key of that group.
+         *
+         * @param string $key   Raw key.
+         * @param string $group Cache group.
+         * @return string Derived key.
+         */
         // create unique key
         protected function build_key($key, $group)
         {
@@ -1427,6 +1694,10 @@ if (!class_exists('WP_Object_Cache')) {
             return $base . $san_key;
         }
 
+        /**
+         * @param string $group Cache group.
+         * @return string $global_prefix for global groups, else $blog_prefix.
+         */
         // figures out if a group is global (for a multisite) or specific to blog
         protected function get_group_prefix($group)
         {
@@ -1454,7 +1725,26 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->key_salt . $prefix . '__fp_group_version__:' . $group;
         }
 
+        /**
+         * A version number the group has never used, so its old keys stay unreachable.
+         *
+         * @return int
+         */
+        protected function fresh_group_version()
+        {
+            return mt_rand(1, PHP_INT_MAX);
+        }
 
+
+        /**
+         * Returns the current memcached group version, resolving from local cache first
+         * and from the memcached server (seeding a fresh version key when none exists)
+         * otherwise.
+         *
+         * @param string $group  Cache group.
+         * @param string $prefix Scope prefix (global or blog).
+         * @return int Current group version (>= 1).
+         */
         protected function get_group_version($group, $prefix)
         {
             $prefix = trim((string) $prefix, '_-:');
@@ -1477,15 +1767,19 @@ if (!class_exists('WP_Object_Cache')) {
                 if ($result_code === Memcached::RES_SUCCESS) {
                     $version = max(1, (int) $stored); // we found, store it
                 } elseif ($this->is_memcached_not_found($result_code)) {
-                    $added = $this->memcached->add($version_key, 1, 0); // add a new key with 1 and try to read again
-                    if (!$added) {
+                    // the group is new, or memcached dropped its number to free memory
+                    $version = $this->fresh_group_version();
+                    if (!$this->memcached->add($version_key, $version, 0)) {
+                        // another process wrote one first, take it so we read the same keys
                         $stored = $this->memcached->get($version_key);
                         if ((int) $this->memcached->getResultCode() === Memcached::RES_SUCCESS) {
-                            $version = max(1, (int) $stored); // version is set
+                            $version = max(1, (int) $stored);
                         }
                     }
                 } else {
+                    // we can't tell which number is current, so use one no key was stored under
                     $this->last_error = 'Memcached group version read failed with code ' . $result_code . '.';
+                    $version = $this->fresh_group_version();
                 }
             }
 
@@ -1494,49 +1788,41 @@ if (!class_exists('WP_Object_Cache')) {
             return $version;
         }
 
+        /**
+         * Moves the group to a new version number, which hides every key stored under
+         * the old one.
+         *
+         * @param string $group Cache group (sanitized).
+         * @return bool True on success.
+         */
         protected function bump_group_version($group)
         {
             // create group versioning, to help memcached
-            // 
-            // !!! EDGE CASE 
-            // If key gets eliminated from internal cache, the version is reset
-            // if the version is reset, older items may still exist.
-            //
             $prefix = $this->get_group_prefix($group);
             $prefix = trim((string) $prefix, '_-:');
             $index = $prefix . '|' . $group;
             $version_key = $this->build_group_version_key($group, $prefix);
 
-            $new_version = 1;
+            // a fresh number rather than the next one, which the group may have used before
+            $new_version = $this->fresh_group_version();
             if ($this->memcached instanceof Memcached) {
-                //increment current version so we skip the old ones
-                $new_version = $this->memcached->increment($version_key, 1);
-                if ($new_version === false) {
-                    $result_code = (int) $this->memcached->getResultCode(); // incrementing failed, we set manually
-                    if ($this->is_memcached_not_found($result_code)) {
-                        $added = $this->memcached->add($version_key, 2, 0);
-                        if ($added) {
-                            $new_version = 2; // create that version
-                        } else {
-                            $new_version = $this->memcached->increment($version_key, 1); // new_version 
-                        }
-                    } else {
-                        $this->last_error = 'Memcached group version increment failed with code ' . $result_code . '.';
-                        return false;
-                    }
-                }
-
-                if ($new_version === false) {
+                if (!$this->memcached->set($version_key, $new_version, 0)) {
+                    $result_code = (int) $this->memcached->getResultCode();
+                    $this->last_error = 'Memcached group version write failed with code ' . $result_code . '.';
                     return false;
                 }
-            } else {
-                $new_version = ($this->group_versions[$index] ?? 1) + 1;
             }
 
             $this->group_versions[$index] = (int) $new_version;
             return true;
         }
 
+        /**
+         * Removes every runtime-cache entry whose derived key contains `:group:`.
+         *
+         * @param string $group Sanitized cache group.
+         * @return void
+         */
         // delete a group from runtime (or local cache)
         protected function flush_runtime_group($group)
         {
@@ -1549,6 +1835,10 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * @param string $derived_key Already-derived key.
+         * @return bool True when the persistent backend reports the key exists.
+         */
         // only used for persistent backend
         protected function key_exists($derived_key)
         {
@@ -1578,12 +1868,8 @@ if (!class_exists('WP_Object_Cache')) {
          */
         protected function persist_get($derived_key)
         {
-            // poll if SAFE_MODE is disabled
-            //
-            // keep in mind safe mode is meant to make things simpler and avoid complex bugs
-
             if ($this->method === 'memcached') {
-                $max_attempts = $this->safe_mode ? 1 : 2;
+                $max_attempts = 2;
                 for ($attempt = 0; $attempt < $max_attempts; $attempt++) {
                     if ($attempt > 0) {
                         $this->log_retry_attempt('persist_get_memcached', $attempt + 1, $max_attempts);
@@ -1591,7 +1877,7 @@ if (!class_exists('WP_Object_Cache')) {
 
                     // try to reconnect backend
                     if (!$this->connected || !($this->memcached instanceof Memcached)) {
-                        if ($this->safe_mode || !$this->reconnect_backend('persist_get_memcached')) {
+                        if (!$this->reconnect_backend('persist_get_memcached')) {
                             break;
                         }
                     }
@@ -1622,7 +1908,7 @@ if (!class_exists('WP_Object_Cache')) {
             }
 
             if ($this->method === 'redis') {
-                $max_attempts = $this->safe_mode ? 1 : 2;
+                $max_attempts = 2;
                 // similar to memcached
 
                 for ($attempt = 0; $attempt < $max_attempts; $attempt++) {
@@ -1632,7 +1918,7 @@ if (!class_exists('WP_Object_Cache')) {
                     
                     // break out to fallback
                     if (!$this->connected || !($this->redis instanceof Redis)) {
-                        if ($this->safe_mode || !$this->reconnect_backend('persist_get_redis')) {
+                        if (!$this->reconnect_backend('persist_get_redis')) {
                             break;
                         }
                     }
@@ -1661,13 +1947,22 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->transient_fallback_get_from_derived_key($derived_key); // transient fallback
         }
 
+        /**
+         * Persistent-cache ADD (only if key does not exist). Retries once outside safe
+         * mode and falls back to the transient store on failure.
+         *
+         * @param string $derived_key Already-derived key.
+         * @param mixed  $value       Value (will be serialized when needed).
+         * @param int    $expiration  TTL in seconds.
+         * @return bool True on success.
+         */
         protected function persist_add($derived_key, $value, $expiration)
         {
             // see persist_get for comments
             $payload = $this->maybe_serialize($value);
 
             if ($this->method === 'memcached') {
-                $max_attempts = $this->safe_mode ? 1 : 2; // safe mode leads to more predictable results
+                $max_attempts = 2;
 
                 for ($attempt = 0; $attempt < $max_attempts; $attempt++) {
                     if ($attempt > 0) {
@@ -1675,7 +1970,7 @@ if (!class_exists('WP_Object_Cache')) {
                     }
 
                     if (!$this->connected || !($this->memcached instanceof Memcached)) {
-                        if ($this->safe_mode || !$this->reconnect_backend('persist_add_memcached')) {
+                        if (!$this->reconnect_backend('persist_add_memcached')) {
                             break; // go to fallback
                         }
                     }
@@ -1705,23 +2000,21 @@ if (!class_exists('WP_Object_Cache')) {
             }
 
             if ($this->method === 'redis') {
-                $max_attempts = $this->safe_mode ? 1 : 2;
+                $max_attempts = 2;
                 for ($attempt = 0; $attempt < $max_attempts; $attempt++) {
                     if ($attempt > 0) {
                         $this->log_retry_attempt('persist_add_redis', $attempt + 1, $max_attempts);
                     }
 
                     if (!$this->connected || !($this->redis instanceof Redis)) {
-                        if ($this->safe_mode || !$this->reconnect_backend('persist_add_redis')) {
+                        if (!$this->reconnect_backend('persist_add_redis')) {
                             break;
                         }
                     }
 
                     try {
-                        // if safe mode, we'll use a basic add, otherwise a options based 
-                        $result = $this->safe_mode
-                            ? $this->redis_add_basic($derived_key, $payload, $expiration)
-                            : $this->redis_set_with_options($derived_key, $payload, $expiration, true);
+                        // nx makes this an atomic add
+                        $result = $this->redis_set_with_options($derived_key, $payload, $expiration, true);
                         if ($result) {
                             return true;
                         }
@@ -1746,6 +2039,15 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->transient_fallback_add_from_derived_key($derived_key, $value, $expiration); // fallback
         }
 
+        /**
+         * Persistent-cache SET (write-through). Retries once and falls back to the
+         * transient store on failure.
+         *
+         * @param string $derived_key Already-derived key.
+         * @param mixed  $value       Value (will be serialized when needed).
+         * @param int    $expiration  TTL in seconds.
+         * @return bool True on success.
+         */
         protected function persist_set($derived_key, $value, $expiration)
         {
             // attempts to add a value to a persistent external cache
@@ -1753,14 +2055,14 @@ if (!class_exists('WP_Object_Cache')) {
 
             if ($this->method === 'memcached') {
                 // start attempt polling
-                $max_attempts = $this->safe_mode ? 1 : 2; // safe mode allows for more predictable results
+                $max_attempts = 2;
                 for ($attempt = 0; $attempt < $max_attempts; $attempt++) {
                     if ($attempt > 0) {
                         $this->log_retry_attempt('persist_set_memcached', $attempt + 1, $max_attempts);
                     }
 
                     if (!$this->connected || !($this->memcached instanceof Memcached)) {
-                        if ($this->safe_mode || !$this->reconnect_backend('persist_set_memcached')) {
+                        if (!$this->reconnect_backend('persist_set_memcached')) {
                             break; // prepare for fallback
                         }
                     }
@@ -1786,22 +2088,20 @@ if (!class_exists('WP_Object_Cache')) {
             }
 
             if ($this->method === 'redis') {
-                $max_attempts = $this->safe_mode ? 1 : 2; // safe mode allows for more predictable results
+                $max_attempts = 2;
                 for ($attempt = 0; $attempt < $max_attempts; $attempt++) {
                     if ($attempt > 0) {
                         $this->log_retry_attempt('persist_set_redis', $attempt + 1, $max_attempts);
                     }
 
                     if (!$this->connected || !($this->redis instanceof Redis)) {
-                        if ($this->safe_mode || !$this->reconnect_backend('persist_set_redis')) {
+                        if (!$this->reconnect_backend('persist_set_redis')) {
                             break; // prepare for fallback
                         }
                     }
 
                     try {
-                        $result = $this->safe_mode
-                            ? $this->redis_set_basic($derived_key, $payload, $expiration)
-                            : $this->redis_set_with_options($derived_key, $payload, $expiration, false);
+                        $result = $this->redis_set_with_options($derived_key, $payload, $expiration, false);
                         if ($result) {
                             return true;
                         }
@@ -1826,11 +2126,18 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->transient_fallback_set_from_derived_key($derived_key, $value, $expiration);
         }
 
+        /**
+         * Persistent-cache DELETE. Treats "not found" as success. Falls back to the
+         * transient delete when the backend is unreachable or errors out.
+         *
+         * @param string $derived_key Already-derived key.
+         * @return bool True on success or when the key was absent.
+         */
         protected function persist_delete($derived_key)
         {
             if ($this->method === 'memcached') {
                 if (!$this->connected || !($this->memcached instanceof Memcached)) {
-                    if ($this->safe_mode || !$this->reconnect_backend('persist_delete_memcached')) {
+                    if (!$this->reconnect_backend('persist_delete_memcached')) {
                         return $this->transient_fallback_delete_from_derived_key($derived_key);
                     }
                 }
@@ -1852,7 +2159,7 @@ if (!class_exists('WP_Object_Cache')) {
 
             if ($this->method === 'redis') {
                 if (!$this->connected || !($this->redis instanceof Redis)) {
-                    if ($this->safe_mode || !$this->reconnect_backend('persist_delete_redis')) {
+                    if (!$this->reconnect_backend('persist_delete_redis')) {
                         return $this->transient_fallback_delete_from_derived_key($derived_key);
                     }
                 }
@@ -1864,7 +2171,7 @@ if (!class_exists('WP_Object_Cache')) {
                     $this->connected = false;
                     $this->redis = null;
                     $this->update_backend_health(false, 'persist-delete-redis-failure');
-                    if (!$this->safe_mode && $this->reconnect_backend('persist_delete_redis_retry')) {
+                    if ($this->reconnect_backend('persist_delete_redis_retry')) {
                         try {
                             return (bool) $this->redis->del($derived_key);
                         } catch (Throwable $retry_exception) {
@@ -1879,13 +2186,22 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->transient_fallback_delete_from_derived_key($derived_key);
         }
 
+        /**
+         * Empties the persistent backend.
+         *
+         * For memcached, calls flush(). For redis, prefers a SCAN-based prefix delete
+         * scoped by $key_salt; only falls back to FLUSHDB when no salt is set AND
+         * $allow_unsafe_flushdb is true (otherwise the flush is blocked).
+         *
+         * @return bool True on success.
+         */
         protected function persist_flush()
         {
             $this->log_debug('flush_operation', ['target' => 'all', 'method' => $this->method]);
 
             if ($this->method === 'memcached') {
                 if (!$this->connected || !($this->memcached instanceof Memcached)) {
-                    if ($this->safe_mode || !$this->reconnect_backend('persist_flush_memcached')) {
+                    if (!$this->reconnect_backend('persist_flush_memcached')) {
                         return false;
                     }
                 }
@@ -1906,7 +2222,7 @@ if (!class_exists('WP_Object_Cache')) {
 
             if ($this->method === 'redis') {
                 if (!$this->connected || !($this->redis instanceof Redis)) {
-                    if ($this->safe_mode || !$this->reconnect_backend('persist_flush_redis')) {
+                    if (!$this->reconnect_backend('persist_flush_redis')) {
                         return false;
                     }
                 }
@@ -1934,6 +2250,13 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * Redis-only group flush: computes the group prefix and issues a SCAN-based
+         * pattern delete for all keys matching `<salt><prefix><group>:*`.
+         *
+         * @param string $group Cache group.
+         * @return bool True on success.
+         */
         protected function persist_flush_group_redis($group)
         {
             if (!($this->redis instanceof Redis)) {
@@ -1949,6 +2272,13 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->redis_scan_delete_pattern($pattern);
         }
 
+        /**
+         * Backend-native atomic INCR (redis::incrBy / memcached::increment).
+         *
+         * @param string $derived_key Already-derived key.
+         * @param int    $offset      Amount to add.
+         * @return int|false Resulting value or false on failure.
+         */
         protected function persist_incr($derived_key, $offset)
         {
             if ($this->method === 'memcached' && $this->memcached instanceof Memcached) {
@@ -1964,6 +2294,13 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * Backend-native atomic DECR (redis::decrBy / memcached::decrement).
+         *
+         * @param string $derived_key Already-derived key.
+         * @param int    $offset      Amount to subtract.
+         * @return int|false Resulting value or false on failure.
+         */
         protected function persist_decr($derived_key, $offset)
         {
             if ($this->method === 'memcached' && $this->memcached instanceof Memcached) {
@@ -1978,11 +2315,22 @@ if (!class_exists('WP_Object_Cache')) {
             }
             return false;
         }
+        /**
+         * @return bool True when WP has asked cache additions to be suspended
+         *              (wp_suspend_cache_addition()).
+         */
         protected function is_cache_addition_suspended()
         {
             return function_exists('wp_suspend_cache_addition') && wp_suspend_cache_addition();
         }
 
+        /**
+         * Coerces a caller-supplied TTL into a safe integer, applying $default_ttl for
+         * zero and converting memcached "> 30 days" values into absolute timestamps.
+         *
+         * @param int|string $expiration TTL in seconds.
+         * @return int
+         */
         protected function normalize_expiration($expiration)
         {
             $expiration = (int) $expiration;
@@ -2009,11 +2357,22 @@ if (!class_exists('WP_Object_Cache')) {
             return $expiration;
         }
 
+        /**
+         * @param string $host Host string.
+         * @return bool True when $host starts with `/` or `unix://` (unix socket path).
+         */
         protected function is_unix_socket($host)
         {
             return is_string($host) && ($host !== '') && (strpos($host, '/') === 0 || strpos($host, 'unix://') === 0);
         }
 
+        /**
+         * Serializes arrays, objects and non-scalar values. Already-serialized strings
+         * are returned as-is to avoid double-serialization.
+         *
+         * @param mixed $data Value to serialize.
+         * @return mixed Serialized string or original scalar.
+         */
         protected function maybe_serialize($data)
         {
             if (is_array($data) || is_object($data)) {
@@ -2031,6 +2390,13 @@ if (!class_exists('WP_Object_Cache')) {
             return $data;
         }
 
+        /**
+         * Unserializes a string when it looks serialized; returns objects cloned to
+         * avoid shared-reference bugs.
+         *
+         * @param mixed $data Value.
+         * @return mixed Unserialized value or original value.
+         */
         protected function maybe_unserialize($data)
         {
             if ($this->is_serialized($data)) {
@@ -2040,6 +2406,14 @@ if (!class_exists('WP_Object_Cache')) {
             return $data;
         }
 
+        /**
+         * Mirrors WP's is_serialized() detection, including a non-strict mode used by
+         * maybe_serialize() to short-circuit already-serialized strings.
+         *
+         * @param mixed $data   Value to inspect.
+         * @param bool  $strict Require a strictly-terminated serialized payload.
+         * @return bool
+         */
         protected function is_serialized($data, $strict = true)
         {
             if (!is_string($data)) {
@@ -2105,12 +2479,34 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * Builds a stable persistent-id string for phpredis pconnect() so distinct
+         * host/dbid/username combinations do not collide.
+         *
+         * @param string $host      Host or socket path.
+         * @param int    $port      Port (0 for socket).
+         * @param bool   $is_socket True for unix sockets.
+         * @return string
+         */
         protected function build_redis_persistent_id($host, $port, $is_socket)
         {
             $target = $is_socket ? 'socket:' . $host : ((string) $host . ':' . (int) $port);
             return 'fastpixel-redis:' . md5($target . '|' . (string) $this->dbid . '|' . $this->username);
         }
 
+        /**
+         * Wraps phpredis (p)connect() to add read_timeout support with ArgumentCountError
+         * fallback for older extension versions that don't accept the 5th/6th argument.
+         *
+         * @param Redis  $redis         Fresh Redis client.
+         * @param bool   $persistent    Use pconnect() when true.
+         * @param string $host          Host or socket path.
+         * @param int    $port          Port (0 for socket).
+         * @param float  $timeout       Connect timeout in seconds.
+         * @param string $persistent_id Persistent connection id.
+         * @param float  $read_timeout  Read timeout in seconds (0 to skip).
+         * @return bool True when connection succeeded.
+         */
         //  connect to redis
         protected function redis_connect_with_timeout(Redis $redis, $persistent, $host, $port, $timeout, $persistent_id, $read_timeout)
         {
@@ -2135,13 +2531,6 @@ if (!class_exists('WP_Object_Cache')) {
             $timeout = (float) $timeout;
             $read_timeout = (float) $read_timeout;
 
-            if ($this->safe_mode) {
-                if ($persistent) {
-                    return (bool) $redis->pconnect($host, $port, $timeout, $persistent_id); // persistent connect if an id
-                }
-                return (bool) $redis->connect($host, $port, $timeout); // basic connection
-            }
-
             if ($persistent) { // persistent connect with timeout
                 if ($read_timeout > 0) {
                     // Attention ! not on all versions you can set a read_timeout, redis version may have 4 params so we will fallback in case
@@ -2163,16 +2552,16 @@ if (!class_exists('WP_Object_Cache')) {
             return (bool) $redis->connect($host, $port, $timeout); // basic connection, no persistent
         }
 
+        /**
+         * PING validation that toggles OPT_REPLY_LITERAL when available so PING is
+         * verified against a literal "PONG"/"+PONG" reply rather than a boolean, then
+         * restores the previous option value.
+         *
+         * @param Redis $redis Redis client.
+         * @return bool True when the server answered with a valid PONG.
+         */
         protected function validate_redis_ping(Redis $redis)
         {
-            if ($this->safe_mode) {
-                try {
-                    return $redis->ping() !== false; // safe fallback
-                } catch (Throwable $e) {
-                    return false;
-                }
-            }
-
             // initialize two control variables
             $should_restore = false;
             $previous_reply_literal = null;
@@ -2228,7 +2617,7 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
-        /* Main redis setting strategy, less predictable  */
+        /* Redis write strategy for both SET and ADD (nx) */
         protected function redis_set_with_options($key, $payload, $expiration, $nx = false)
         {
             if (!($this->redis instanceof Redis)) {
@@ -2252,39 +2641,14 @@ if (!class_exists('WP_Object_Cache')) {
             return $result === true || $result === 'OK'; // returns OK
         }
 
-        /* basic red set, no nx, utilized by safe mode */
-        /* the second redis set strategy (very predictable) */
-        protected function redis_set_basic($key, $payload, $expiration)
-        {
-            if (!($this->redis instanceof Redis)) {
-                return false;
-            }
-
-            $expiration = (int) $expiration;
-            if ($expiration > 0) {
-                $result = $this->redis->setex($key, $expiration, $payload); // set the key with an expriation
-                return $result === true || $result === 'OK';
-            }
-
-            $result = $this->redis->set($key, $payload);
-            return $result === true || $result === 'OK';
-        }
-
-        protected function redis_add_basic($key, $payload, $expiration)
-        {
-            if (!($this->redis instanceof Redis)) {
-                return false;
-            }
-
-            $expiration = (int) $expiration;
-            $added = (bool) $this->redis->setnx($key, $payload);
-            if ($added && $expiration > 0) {
-                $this->redis->expire($key, $expiration);
-            }
-
-            return $added;
-        }
-
+        /**
+         * SCAN-based prefix delete for redis. Iterates the entire DB with SCAN, filters
+         * matches by prefix in PHP, and pipelines DEL calls in chunks of 250 keys.
+         * Aborts if the cursor stalls three times or the loop guard is reached.
+         *
+         * @param string $pattern Prefix pattern ending with `*`.
+         * @return bool True on success.
+         */
         protected function redis_scan_delete_pattern($pattern)
         {
             // safely delete many keys in an efficient manner
@@ -2344,9 +2708,16 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * Batch-deletes keys via pipeline (falls back to a single variadic DEL when
+         * pipelines are unavailable or fail). Chunk size is capped at 250.
+         *
+         * @param string[] $keys Derived keys to delete.
+         * @return void
+         */
         protected function redis_delete_keys_with_pipeline(array $keys)
         {
-            // efficiently deletes many keys in redis 
+            // efficiently deletes many keys in redis
             if (!($this->redis instanceof Redis) || empty($keys)) {
                 return;
             }
@@ -2358,7 +2729,7 @@ if (!class_exists('WP_Object_Cache')) {
 
             foreach (array_chunk($keys, 250) as $chunk) { // 250 is max batch dimension (there is no limit to my knowledge but this prevents risks)
                 try {
-                    if (!$this->safe_mode && defined('Redis::PIPELINE')) {
+                    if (defined('Redis::PIPELINE')) {
                         $pipeline = $this->redis->multi(Redis::PIPELINE); // create pipeline
                         if ($pipeline instanceof Redis) {
                             foreach ($chunk as $key) {
@@ -2380,12 +2751,27 @@ if (!class_exists('WP_Object_Cache')) {
             }
         }
 
+        /**
+         * Builds a stable persistent-id string for Memcached() so distinct host/username
+         * combinations do not share a pool.
+         *
+         * @param string $host      Host or socket path.
+         * @param int    $port      Port (0 for socket).
+         * @param bool   $is_socket True for unix sockets.
+         * @return string
+         */
         protected function build_memcached_persistent_id($host, $port, $is_socket)
         {
             $target = $is_socket ? 'socket:' . $host : ((string) $host . ':' . (int) $port);
             return 'fastpixel-memcached:' . md5($target . '|' . $this->username);
         }
 
+        /**
+         * @param array  $server_list Result of Memcached::getServerList().
+         * @param string $host        Expected host.
+         * @param int    $port        Expected port.
+         * @return bool True when the expected host:port is already registered.
+         */
         protected function memcached_server_list_has_expected(array $server_list, $host, $port)
         {
             // see usage when creating memcached
@@ -2404,6 +2790,13 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * @param array  $server_list Result of Memcached::getServerList().
+         * @param string $host        Expected host.
+         * @param int    $port        Expected port.
+         * @return bool True when the server list is empty or every entry matches the
+         *              expected host:port (used to decide whether to resetServerList()).
+         */
         protected function memcached_server_list_only_expected(array $server_list, $host, $port)
         {
             // see usage when creating memcached
@@ -2426,6 +2819,13 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Health probe via Memcached::getVersion(): a server is considered alive when it
+         * returns a non-empty version string that isn't the placeholder "255.255.255".
+         *
+         * @param Memcached $memcached Memcached client.
+         * @return bool
+         */
         protected function memcached_is_healthy(Memcached $memcached)
         {
             try {
@@ -2447,19 +2847,25 @@ if (!class_exists('WP_Object_Cache')) {
             return false;
         }
 
+        /**
+         * @param int $result_code Memcached::getResultCode() value.
+         * @return bool True when the code is RES_NOTFOUND.
+         */
         protected function is_memcached_not_found($result_code)
         {
             return (int) $result_code === Memcached::RES_NOTFOUND;
         }
 
+        /**
+         * Attempts to re-establish a dropped backend connection. Logs the attempt
+         * and the outcome.
+         *
+         * @param string $reason Free-form label logged with the attempt.
+         * @return bool $this->connected after the call.
+         */
         // optional reason for explicit speaking
         protected function reconnect_backend($reason = 'generic')
         {
-            if ($this->safe_mode) {
-                $this->log_debug('reconnect_skipped_safe_mode', ['reason' => (string) $reason, 'method' => $this->method]);
-                return false;
-            }
-
             $this->log_reconnect_attempt((string) $reason);
             $this->connected = false;
             $this->redis = null;
@@ -2470,6 +2876,14 @@ if (!class_exists('WP_Object_Cache')) {
             return $this->connected;
         }
 
+        /**
+         * Emits an error_log() entry prefixed with `[FastPixel Object Cache]` when
+         * $debug_enabled is true.
+         *
+         * @param string $event   Event tag.
+         * @param array  $context Optional key/value context (JSON-encoded).
+         * @return void
+         */
         protected function log_debug($event, array $context = [])
         {
             if (!$this->debug_enabled) {
@@ -2487,6 +2901,14 @@ if (!class_exists('WP_Object_Cache')) {
             error_log($message);
         }
 
+        /**
+         * Records a `retry_attempt` debug entry.
+         *
+         * @param string $operation      Operation name (e.g. `persist_get_redis`).
+         * @param int    $attempt_number 1-based attempt number.
+         * @param int    $max_attempts   Total attempts allowed.
+         * @return void
+         */
         protected function log_retry_attempt($operation, $attempt_number, $max_attempts)
         {
             $this->log_debug('retry_attempt', [
@@ -2496,6 +2918,12 @@ if (!class_exists('WP_Object_Cache')) {
             ]);
         }
 
+        /**
+         * Records a `reconnect_attempt` debug entry.
+         *
+         * @param string $reason Free-form reason label.
+         * @return void
+         */
         protected function log_reconnect_attempt($reason)
         {
             $this->log_debug('reconnect_attempt', [
@@ -2504,6 +2932,14 @@ if (!class_exists('WP_Object_Cache')) {
             ]);
         }
 
+        /**
+         * Records a backend health transition. Only logs when the new status differs
+         * from the last recorded one, to avoid spamming error_log on repeated calls.
+         *
+         * @param bool   $healthy True for `up`, false for `down`.
+         * @param string $source  Free-form origin label (e.g. `redis-connect-success`).
+         * @return void
+         */
         protected function update_backend_health($healthy, $source = '')
         {
             $new_status = $healthy ? 'up' : 'down';
@@ -2520,12 +2956,24 @@ if (!class_exists('WP_Object_Cache')) {
             ]);
         }
 
+        /**
+         * @param string $group Cache group.
+         * @return bool True when the transient fallback is available for this group.
+         */
         protected function can_use_transient_db_fallback($group)
         {
             // if we store transients and the object is a transient
             return $this->store_transients && $this->_is_transients_group($this->normalize_group($group));
         }
 
+        /**
+         * Normalizes an expiration value for the wp_options transient fallback path:
+         * clamps negatives to 0 and converts memcached-style absolute timestamps back
+         * into relative TTLs.
+         *
+         * @param int|string $expiration
+         * @return int
+         */
         protected function normalize_transient_expiration($expiration)
         {
             $expiration = (int) $expiration;
@@ -2545,6 +2993,15 @@ if (!class_exists('WP_Object_Cache')) {
             return $expiration;
         }
 
+        /**
+         * Splits a derived key back into a `{group, key}` pair when it references a
+         * transient group. Handles memcached-style keys where a numeric group version
+         * segment sits between the group and the key.
+         *
+         * @param string $derived_key Derived key.
+         * @return array{group:string,key:string}|null Null when the key doesn't map
+         *              back to a supported transient group.
+         */
         protected function extract_transient_fallback_context($derived_key)
         {
             // finds if a key is a transient in a nutshell based on a few scenarios
@@ -2574,6 +3031,13 @@ if (!class_exists('WP_Object_Cache')) {
             return null;
         }
 
+        /**
+         * Transient fallback GET: derives group/key context from $derived_key and
+         * reads the corresponding wp_options transient.
+         *
+         * @param string $derived_key Derived key.
+         * @return mixed|null Value on hit, null on miss (or when not a transient).
+         */
         protected function transient_fallback_get_from_derived_key($derived_key)
         {
             $context = $this->extract_transient_fallback_context($derived_key);
@@ -2590,6 +3054,14 @@ if (!class_exists('WP_Object_Cache')) {
             return $value === false ? null : $value;
         }
 
+        /**
+         * Transient fallback SET counterpart to the GET helper.
+         *
+         * @param string $derived_key Derived key.
+         * @param mixed  $value       Value.
+         * @param int    $expiration  TTL in seconds.
+         * @return bool
+         */
         protected function transient_fallback_set_from_derived_key($derived_key, $value, $expiration)
         {
             $context = $this->extract_transient_fallback_context($derived_key);
@@ -2606,6 +3078,15 @@ if (!class_exists('WP_Object_Cache')) {
             return (bool) $this->_transient_set($context['key'], $value, $context['group'], $expiration);
         }
 
+        /**
+         * Transient fallback ADD counterpart: only writes when the transient does not
+         * already exist.
+         *
+         * @param string $derived_key Derived key.
+         * @param mixed  $value       Value.
+         * @param int    $expiration  TTL in seconds.
+         * @return bool
+         */
         protected function transient_fallback_add_from_derived_key($derived_key, $value, $expiration)
         {
             $context = $this->extract_transient_fallback_context($derived_key);
@@ -2626,6 +3107,12 @@ if (!class_exists('WP_Object_Cache')) {
             return (bool) $this->_transient_set($context['key'], $value, $context['group'], $expiration);
         }
 
+        /**
+         * Transient fallback DELETE counterpart.
+         *
+         * @param string $derived_key Derived key.
+         * @return bool True on success (or when the key isn't a transient).
+         */
         protected function transient_fallback_delete_from_derived_key($derived_key)
         {
             $context = $this->extract_transient_fallback_context($derived_key);
@@ -2642,6 +3129,14 @@ if (!class_exists('WP_Object_Cache')) {
             return true;
         }
 
+        /**
+         * Writes a value into the runtime cache, cloning objects so callers cannot
+         * mutate the cached copy by reference.
+         *
+         * @param string $derived_key Derived key.
+         * @param mixed  $value       Value to store.
+         * @return void
+         */
         protected function add_to_internal_cache($derived_key, $value)
         {
             if (is_object($value)) {
@@ -2824,6 +3319,13 @@ if (!class_exists('WP_Object_Cache')) {
 		}
 	}
 
+        /**
+         * Runtime-cache read: returns a clone for objects, verbatim value otherwise.
+         *
+         * @param string $derived_key Derived key.
+         * @param bool   $found       Out-param, true on hit.
+         * @return mixed Cached value, or false on miss.
+         */
         // found returns the value if found (cloned)
         protected function get_from_internal_cache($derived_key, &$found = null)
         {
@@ -2836,11 +3338,22 @@ if (!class_exists('WP_Object_Cache')) {
             return is_object($value) ? clone $value : $value;
         }
 
+        /**
+         * Replaces `:` with `-` in strings so key segments never collide with the
+         * `:` key separator. Non-strings pass through unchanged.
+         *
+         * @param mixed $part
+         * @return mixed
+         */
         protected function sanitize_key_part($part)
         {
             return is_string($part) ? str_replace(':', '-', $part) : $part;
         }
 
+        /**
+         * @param mixed $value
+         * @return string Trimmed string, or empty string when $value is not scalar.
+         */
         protected function normalize_string($value)
         {
             if (!is_scalar($value)) {
@@ -2849,6 +3362,11 @@ if (!class_exists('WP_Object_Cache')) {
             return trim((string) $value);
         }
 
+        /**
+         * @param mixed $value
+         * @param int   $default Fallback used for non-numeric or empty values.
+         * @return int
+         */
         protected function normalize_int($value, $default = 0)
         {
             if ($value === '' || $value === null) {
@@ -2860,6 +3378,11 @@ if (!class_exists('WP_Object_Cache')) {
             return (int) $default;
         }
 
+        /**
+         * @param mixed $value
+         * @param float $default Fallback used for non-numeric or empty values.
+         * @return float
+         */
         protected function normalize_float($value, $default = 0.0)
         {
             if ($value === '' || $value === null) {
@@ -2871,6 +3394,13 @@ if (!class_exists('WP_Object_Cache')) {
             return (float) $default;
         }
 
+        /**
+         * Normalizes the backend method to `redis` or `memcached`, mapping the legacy
+         * `memcache` alias to `memcached` and defaulting to `redis`.
+         *
+         * @param mixed $value
+         * @return string
+         */
         protected function normalize_method($value)
         {
             $method = strtolower($this->normalize_string($value));
@@ -2883,6 +3413,14 @@ if (!class_exists('WP_Object_Cache')) {
             return $method;
         }
 
+        /**
+         * Normalizes a group list. Accepts an array or a newline-separated string,
+         * trims each entry, sanitizes with sanitize_key_part(), drops empties and
+         * dedupes.
+         *
+         * @param mixed $value
+         * @return string[]
+         */
         protected function normalize_list($value)
         {
             if (is_string($value)) {

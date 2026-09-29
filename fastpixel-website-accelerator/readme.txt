@@ -4,7 +4,7 @@ Tags: speed, cache, caching, performance, web vitals
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 5.6
-Stable tag: 1.9.0
+Stable tag: 2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,7 +26,21 @@ There is **no need to install our plugin to run a test**.
 You can test FastPixel live on a [sandbox website at TasteWP](https://tastewp.com/template/FastPixel) or you can quickly assess how [FastPixel](https://fastpixel.io/) can optimize your website by conducting a test. Simply use [this test page](https://test.fastpixel.io/), and we will apply all optimizations to a copy of your website.
 This way, you can easily evaluate the substantial speed improvements it can achieve using the most widely recognized website performance analysis tools.
 
-### 🆕 New! Object Cache – Now Available! ### 
+### 🆕 New! Global Cache – Now Available! ### 
+
+Global Cache stores your fully optimized pages directly on global CDN edge nodes, so they can be delivered to visitors from a location closer to them instead of always reaching your origin server. This means faster page delivery, lower server load, and better performance for visitors around the world.
+
+Choose the setup that works best for you: FastPixel CDN or Cloudflare. FastPixel handles the caching and cache purging automatically, so your visitors get faster pages while your content stays fresh.
+
+– Full-page caching at global edge locations
+– Works with FastPixel CDN or Cloudflare — your choice
+– Faster page delivery for visitors around the world
+– Reduced load on your origin server
+– Automatic edge cache purging when your FastPixel cache is cleared
+– Works seamlessly with our optimization and cache system
+– Simple setup with no complex CDN configuration
+
+### 🆕 New! Object Cache ### 
 You can now connect FastPixel to your Redis or Memcached server and let our plugin handle the rest. 
 Object caching stores the results of database queries in memory, so WordPress skips repetitive work on every page load, meaning faster pages and less load on your server. No configuration needed. Just connect and go.
 - No need for additional plugins
@@ -230,6 +244,49 @@ For a detailed documentation about the hooks, please see this page: https://fast
 
 
 == Changelog ==
+
+= 2.0 =
+
+⚡ FastPixel 2.0 – The Next Generation Update
+
+Release Date: September 30, 2026
+
+FastPixel 2.0 is here! This major release introduces smarter caching for mobile visitors, full page cache delivery from CDN edge locations, deeper Cloudflare and hosting integrations, WP-CLI support, and a long list of improvements under the hood to make caching faster, safer, and more reliable.
+
+✨ New Features
+
+* Global Cache: FastPixel can now cache your pages within the CDN edge nodes and deliver your full page cache directly from our global CDN locations. This works with our CDN or Cloudflare, your choice!
+* Mobile Cache: FastPixel can now maintain a separate optimized cache for mobile visitors, rather than using the same responsive version.
+* WP-CLI Support: FastPixel can now be fully managed via WP-CLI.
+* Hosting Cache Integrations: Cache purges are now synchronized with 15+ hosting platforms, including server-side LiteSpeed Cache purging.
+* Automatic Account Linking: During onboarding, your domain is now automatically linked to your new FastPixel account, making setup even easier.
+
+⚡ Improvements
+
+* Smarter Homepage Purging: The homepage cache is now correctly purged when switching from a static front page to "latest posts."
+* Page Builder Cache Purging: Cache is automatically purged when Elementor Kit global styles or WPBakery custom CSS are updated.
+* Sucuri Compatibility: Added Sucuri's anti-cache parameter to the list of ignored URL parameters.
+* Better Archive Purging: Post archives are now purged whenever a post is published, not only when its status changes.
+* No More Duplicate Purges: A post is now purged only once per request, avoiding unnecessary duplicate operations, including a double-purge scenario with Avada.
+* Improved URL Exclusions: Refined how URL exclusions are managed in Settings.
+* Smarter WP-Cron Checks: When WP-Cron is disabled or hasn't run in the last two days, FastPixel now displays a helpful notice instead of a warning.
+* Refactored Cloudflare Integration: Reworked the Cloudflare integration and removed the old synchronization code for a cleaner, more maintainable implementation.
+* Better Logs: Log entries now include date and time prefixes, making troubleshooting easier.
+
+🛠️ Fixes
+
+* REST API Security: Hardened authentication for the REST API endpoint for improved security.
+* Always Purge Rebuild: URLs configured as "Always Purge" are now properly queued for reoptimization after being invalidated.
+* Exclusions Saving: Fixed an issue where exclusions weren't saved correctly because the configuration file wasn't updated.
+* Hosting Purge Accuracy: Improved WP Engine and other hosting integrations so post purges only affect exact URL matches while external purge requests retain their original paths.
+* Memcached Reliability: Prevented stale object-cache entries from being served after Memcached evicts a group's version key.
+* Site URL Purging: Fixed purge requests where a flag parameter could be dropped.
+* Swift Performance Detection: Swift Performance and Swift Performance Lite are now detected separately for more accurate compatibility handling.
+* Translation Improvements: Several previously non-translatable strings can now be properly localized.
+* TranslatePress Compatibility: Fixed an additional compatibility issue with TranslatePress.
+* More Bug Fixes: This release includes over 35+ small stability and compatibility fixes.
+
+FastPixel 2.0 lays the groundwork for the next generation of FastPixel caching, with smarter cache management, deeper platform integrations, stronger unit testing, and a more robust architecture. 🚀
 
 = 1.9.0 =
 

@@ -1,15 +1,41 @@
 <?php
+/**
+ * "Update wp-config.php WP_CACHE" admin-post action.
+ *
+ * Injects/updates the `define('WP_CACHE', true)` line in wp-config.php via
+ * FASTPIXEL_Functions::update_config_file() and removes any lingering
+ * WP_CACHE-related flash notices from the persisted list. Protected by the
+ * `fastpixel_update_wp_cache` nonce.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Action_Fastpixel_Update_Wp_Cache')) {
+    /**
+     * Concrete action model that updates wp-config.php to define WP_CACHE.
+     */
     class FASTPIXEL_Action_Fastpixel_Update_Wp_Cache extends FASTPIXEL_Action_Model {
 
-        public function __construct($action_name) 
+        /**
+         * Constructor passes the action name up to the base class.
+         *
+         * @param string $action_name Nonce/action identifier.
+         */
+        public function __construct($action_name)
         {
             parent::__construct($action_name);
         }
+
+        /**
+         * Verifies the nonce, updates wp-config.php, prunes WP_CACHE
+         * notices from the `fastpixel_flash_notices` option and queues a
+         * success/failure flash notice.
+         *
+         * @return void
+         */
         public function do_action()
         {
             //manual nonce validation

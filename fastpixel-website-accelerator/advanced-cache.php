@@ -1,4 +1,40 @@
 <?php
+/**
+ * FastPixel Website Accelerator - advanced-cache.php template.
+ *
+ * This file is a TEMPLATE, not a standalone PHP script. FASTPIXEL_Functions::update_ac_file()
+ * (see inc/functions.php) reads its contents, substitutes every token below via str_replace(),
+ * and writes the result to wp-content/advanced-cache.php where WordPress loads it early during
+ * the request lifecycle (before plugins) when WP_CACHE is true.
+ *
+ * Token list (all baked at install/settings-save time):
+ *   - FASTPIXEL_PLUGIN_DIR       absolute path to the plugin directory
+ *   - FASTPIXEL_TEXTDOMAIN       plugin text domain (also cache subdirectory name)
+ *   - FASTPIXEL_LOGGED_IN_COOKIE current LOGGED_IN_COOKIE value (or empty string)
+ *   - FASTPIXEL_API_HOST         API host for cache generation requests
+ *   - FASTPIXEL_REST_URL         site REST URL passed through by the baker
+ *   - FASTPIXEL_DEBUG            baked as a raw literal (unquoted token, FALSE by default)
+ *   - FASTPIXEL_USE_SK           baked as a raw literal (unquoted token, TRUE/FALSE)
+ *   - FASTPIXEL_CACHE_DIR        absolute cache directory path
+ *
+ * Runtime behaviour once baked:
+ *   1. Sets FASTPIXEL_ADVANCED_CACHE so the main plugin can detect it was loaded from here.
+ *   2. Defines the plugin constants (guarding so the main plugin can win on double-load).
+ *   3. On the front-end only (non-admin), pulls in the minimal FASTPIXEL classes needed to
+ *      serve a cached page and instantiates FASTPIXEL_Cache to attempt cache delivery.
+ *
+ * Self-cleanup contract: if the plugin has been deleted but this drop-in still exists,
+ * fastpixel.php detects that FASTPIXEL_ADVANCED_CACHE is defined while inc/autoload.php is
+ * missing and calls wp_delete_file() on the wp-content/advanced-cache.php drop-in (see the
+ * early-return block in fastpixel.php that runs when FASTPIXEL_ADVANCED_CACHE is defined
+ * and inc/autoload.php is absent).
+ *
+ * IMPORTANT: do not add double-percent TOKEN shapes to comments here - update_ac_file() would
+ * substitute them at bake time.
+ *
+ * @package FASTPIXEL
+ */
+
 defined( 'ABSPATH' ) or die( 'no jokes please' );
 define('FASTPIXEL_ADVANCED_CACHE', TRUE);
 

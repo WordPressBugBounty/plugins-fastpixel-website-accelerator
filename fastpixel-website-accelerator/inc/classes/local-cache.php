@@ -1,17 +1,56 @@
 <?php
+/**
+ * FastPixel local output-buffer cache.
+ *
+ * Captures WordPress's rendered HTML into an output buffer and, once the
+ * response is confirmed cacheable, writes it to `index_local.html` so
+ * subsequent hits can be served immediately by {@see FASTPIXEL_Cache_Files}
+ * while the optimized FastPixel-served copy is being generated.
+ *
+ * @package FASTPIXEL
+ */
+
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
+    /**
+     * Local WordPress-generated cache writer.
+     *
+     * Singleton (see {@see self::get_instance()}) and self-instantiated at
+     * the bottom of this file. On construction it:
+     * - Requires the `FASTPIXEL_ADVANCED_CACHE` constant to be truthy;
+     *   otherwise the class silently no-ops.
+     * - For anonymous visitors only, hooks
+     *   `fastpixel/cachefiles/exists` so that when no cache file was served
+     *   it starts `ob_start()` and registers `fastpixel/shutdown` callbacks
+     *   to grab the buffer and save it to disk.
+     * - Hooks post-trash, purge-by-url and purge-by-id events to remove
+     *   the `index_local.html` copy.
+     *
+     * Notes:
+     * - The buffer level is snapshotted so that WP 6.9+ nested template-
+     *   enhancement buffers can be flushed first (their callbacks replace
+     *   placeholder `<style>` stubs with real block/global styles).
+     * - Files are written atomically via
+     *   {@see FASTPIXEL_Functions::atomic_write_file()}.
+     */
     class FASTPIXEL_Local_Cache
     {
+        /** @var bool Debug flag (compile-time). */
         protected $debug = false;
+        /** @var self|null Singleton instance. */
         public static $instance;
+        /** @var FASTPIXEL_Functions */
         protected $functions;
+        /** @var FASTPIXEL_Config_Model */
         protected $config;
+        /** @var string Buffered page contents captured from ob. */
         protected $page_content = '';
+        /** @var bool False when the buffer does not look like HTML (or when wp-meteor is already injected). */
         protected $is_html_content = true;
+        /** @var int HTTP response code captured at fastpixel/shutdown, used to skip caching redirects. */
         protected $response_code = 200;
         /** Snapshot of $wp_styles->done captured at the end of wp_head, used to detect late-enqueued styles. */
         protected $head_styles_done = [];
@@ -20,6 +59,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
          *  before we read our own buffer, so their callbacks run first and replace placeholder styles. */
         protected $ob_level = 0;
 
+        /**
+         * Wires up dependencies, output-buffer capture and cache-purge
+         * hooks. No-op when `FASTPIXEL_ADVANCED_CACHE` is not truthy.
+         *
+         * @return void
+         */
         public function __construct() {
             self::$instance = $this;
             //initializing functions and config
@@ -55,6 +100,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             });
         }
 
+        /**
+         * Singleton accessor.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -67,6 +117,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
         /**
          * Captures $wp_styles->done at the very end of wp_head so we can later identify
          * styles that were enqueued after wp_head (from block render_callbacks, etc.).
+         *
+         * @return void
          */
         public function snapshot_head_styles() {
             global $wp_styles;
@@ -75,6 +127,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             }
         }
 
+        /**
+         * `fastpixel/shutdown` callback that flushes any nested output
+         * buffers above our own (e.g. WP 6.9 template enhancement) so their
+         * ob_end callbacks run first, then captures our buffer into
+         * {@see $page_content}.
+         *
+         * If the buffer does not look like HTML (no `<html>` tag) or already
+         * contains the `wp-meteor` marker, marks the payload as non-HTML and
+         * short-circuits the outbound cache request via the
+         * `fastpixel/is_cache_request_allowed/excluded` filter.
+         *
+         * @return false|void False when no output buffer is active.
+         */
         public function get_buffer() {
             if (ob_get_level() == 0) {
                 return false;
@@ -108,6 +173,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             }
         }      
 
+        /**
+         * `fastpixel/shutdown/request/before` callback that persists the
+         * captured buffer to disk as `index_local.html`.
+         *
+         * Skips saving when the response is a redirect (3xx) or when the
+         * buffer is empty / non-HTML.
+         *
+         * @param FASTPIXEL_Url $url URL object for the current request.
+         * @return false|void False when validation fails.
+         */
         public function save($url)
         {
             if (empty($url) || !is_a($url, 'FASTPIXEL\FASTPIXEL_Url')) {
@@ -142,6 +217,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
          * 2. Inject <link> tags for styles that entered $wp_styles->done after wp_head
          *    but whose src URL is absent from the HTML (e.g. when WordPress marks a style
          *    as done without producing output due to a filter or internal quirk).
+         */
+        /**
+         * Post-processes buffered HTML to move (or inject) late-enqueued
+         * `<link rel="stylesheet">` tags into `<head>` so the local cache
+         * copy matches what the browser would ordinarily receive.
+         *
+         * Two strategies:
+         * 1. Extract any `<link rel="stylesheet">` tags that appear after
+         *    `</head>` and move them above the `</head>` marker.
+         * 2. Diff `$wp_styles->done` against the snapshot taken at the end
+         *    of `wp_head` and inject `<link>` tags for styles that WP
+         *    reported as done but which are absent from the HTML.
+         *
+         * Note: currently unused (call site in {@see save()} is commented
+         * out); retained as documented reference.
+         *
+         * @param string $html Buffered HTML.
+         * @return string Rewritten HTML.
          */
         protected function move_late_styles_to_head($html)
         {
@@ -212,6 +305,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             return $head_part . implode("\n", $all_links) . "\n" . '</head>' . $body_part_cleaned;
         }
 
+        /**
+         * Writes or deletes the `index_local.html` file for `$url`.
+         *
+         * `add` writes atomically via
+         * {@see FASTPIXEL_Functions::atomic_write_file()}; `delete`
+         * removes the file through `$wp_filesystem` (loaded on demand).
+         *
+         * @param FASTPIXEL_Url|string $url      URL object for the request being cached.
+         * @param string               $action   'add' (default) or 'delete'.
+         * @param string               $data     Payload for the add action.
+         * @param string               $vary_key Optional vary-cache key controlling subdirectory selection.
+         * @return bool False on validation/empty-data failure, true otherwise.
+         */
         protected function file($url, $action = 'add', $data = '', $vary_key = '')
         {
             $path = $this->functions->check_path($url, $vary_key);
@@ -254,6 +360,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             return true;
         }
 
+        /**
+         * `fastpixel/cachefiles/saved` callback: removes the local copy
+         * once a fresh optimized cache file has been produced by the API.
+         *
+         * @param FASTPIXEL_Url $url      URL that was just cached.
+         * @param string        $vary_key Vary-cache key of the saved cache.
+         * @return void
+         */
         public function delete_file_on_api_request($url, $vary_key = '') {
             if ($this->debug) {
                 FASTPIXEL_Debug::log('Class FASTPIXEL_Local_Cache: Deleting local cache on rest-api request');
@@ -261,6 +375,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             $this->file($url, 'delete', '', $vary_key);
         }
 
+        /**
+         * `fastpixel/admin/purge_cache_by_url` and `_by_id` callback that
+         * deletes the local copy on manual purge.
+         *
+         * @param FASTPIXEL_Url|string $url URL to purge.
+         * @return void
+         */
         public function delete_file_on_purge($url)
         {
             if ($this->debug) {
@@ -268,6 +389,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
             }
             $this->file($url, 'delete');
         }
+        /**
+         * `fastpixel/post/trashed` callback: resolves the trashed post's
+         * permalink and deletes its local cache copy.
+         *
+         * @param int $post_id Post ID being trashed.
+         * @return void
+         */
         public function delete_file_on_trashed($post_id)
         {
             if ($this->debug) {

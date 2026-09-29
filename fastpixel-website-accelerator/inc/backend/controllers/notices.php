@@ -1,14 +1,44 @@
 <?php
+/**
+ * Admin flash-notice bus.
+ *
+ * Stores queued admin notices in the `fastpixel_flash_notices` option,
+ * renders them on `admin_notices` / `network_admin_notices`, tracks
+ * per-user "dismissed diagnostic notice" ids, and exposes the
+ * `wp_ajax_fastpixel_dismiss_notice` endpoint used by the notices.js UI.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
+    /**
+     * FastPixel admin notices singleton.
+     *
+     * Self-instantiates at require time (bottom of file). Hooks:
+     *  - `admin_notices` (priority 10) — display_flash_notices()
+     *  - `admin_notices` (priority 9)  — check_diag_tests()
+     *  - Same two hooks on `network_admin_notices` when multisite.
+     *  - `admin_enqueue_scripts` — enqueue notices.css/notices.js and
+     *    localize the fastpixel_notices JS object with the dismiss AJAX
+     *    endpoint + nonce.
+     *  - `wp_ajax_fastpixel_dismiss_notice` — dismiss handler that clears
+     *    the notice from the queue and, if it is a `diag-*` id, records
+     *    the dismissal in user-meta so the diag test does not re-add it.
+     */
     class FASTPIXEL_Notices
     {
+        /** @var self|null Singleton instance. */
         public static $instance;
+        /** @var FASTPIXEL_Functions Options accessor. */
         protected $functions;
 
+        /**
+         * Wire the admin/network notice display, script enqueue and
+         * dismiss AJAX handler.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -24,7 +54,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             add_action('wp_ajax_fastpixel_dismiss_notice', [$this, 'dismiss_notice']);
         }
 
-        public static function get_instance() 
+        /**
+         * @return self Singleton accessor.
+         */
+        public static function get_instance()
         {
             if (empty(self::$instance)) {
                 self::$instance = new FASTPIXEL_Notices();
@@ -32,6 +65,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             return self::$instance;
         }
 
+        /**
+         * @return array List of diag notice ids the current user dismissed.
+         */
         protected function get_dismissed_diag_notice_ids()
         {
             if (!is_user_logged_in()) {
@@ -41,6 +77,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             return is_array($dismissed) ? $dismissed : [];
         }
 
+        /**
+         * Append a notice id to the current user's dismissed-diag list.
+         *
+         * @param string $notice_id
+         * @return void
+         */
         protected function add_dismissed_diag_notice_id($notice_id)
         {
             if (!is_user_logged_in() || empty($notice_id)) {
@@ -53,12 +95,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             }
         }
 
+        /**
+         * @return array Queued notices from the fastpixel_flash_notices option.
+         */
         protected function get_flash_notices()
         {
             $notices = $this->functions->get_option("fastpixel_flash_notices", []);
             return is_array($notices) ? $notices : [];
         }
 
+        /**
+         * @return bool True when the current request is the WP dashboard
+         *              (index.php admin page, not a network admin page).
+         */
         protected function is_dashboard_screen()
         {
             global $pagenow;
@@ -66,6 +115,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             return is_admin() && !is_network_admin() && $pagenow === 'index.php';
         }
 
+        /**
+         * Persist the notice queue, deleting the option when empty.
+         *
+         * @param array $notices Notices to keep for the next render.
+         * @return void
+         */
         protected function save_flash_notices($notices)
         {
             $notices = array_values(array_filter($notices, 'is_array'));
@@ -76,6 +131,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             }
         }
 
+        /**
+         * Remove a queued notice by id.
+         *
+         * @param string $notice_id
+         * @return void
+         */
         public function remove_flash_notice($notice_id)
         {
             $notice_id = sanitize_key($notice_id);
@@ -95,6 +156,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             $this->save_flash_notices($filtered_notices);
         }
 
+        /**
+         * Drop every queued notice whose id starts with `diag-` — used by
+         * check_diag_tests() to avoid duplicates before re-adding the
+         * current diagnostic set.
+         *
+         * @return void
+         */
         protected function clear_diag_flash_notices()
         {
             $notices = $this->get_flash_notices();
@@ -108,6 +176,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             $this->save_flash_notices($filtered_notices);
         }
 
+        /**
+         * Prune the current user's dismissed-diag list to only keep ids that
+         * still correspond to active diagnostic tests.
+         *
+         * @param string[] $active_notice_ids Ids that are still live.
+         * @return void
+         */
         protected function sync_dismissed_diag_notice_ids($active_notice_ids)
         {
             if (!is_user_logged_in()) {
@@ -129,6 +204,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             }
         }
 
+        /**
+         * Queue a new admin notice. The visible text is prefixed with a
+         * "FastPixel Website Accelerator:" strong tag before wp_kses'ing.
+         * Duplicates (same serialized payload) are filtered out.
+         *
+         * @param string      $notice      HTML-lite notice body.
+         * @param string      $type        'success'|'warning'|'error'|'notice'.
+         * @param bool        $dismissible Whether the user can dismiss it.
+         * @param string|null $id          Optional stable id (required for
+         *                                 persistent dismissal).
+         * @return void
+         */
         public function add_flash_notice($notice = "", $type = "warning", $dismissible = true, $id = null)
         {
             // Here we return the notices saved on our option, if there are not notices, then an empty array is returned
@@ -159,6 +246,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             $this->functions->update_option("fastpixel_flash_notices", $notices);
         }
 
+        /**
+         * Strip the "FastPixel Website Accelerator:" strong-tag prefix that
+         * add_flash_notice() prepends so the modern renderer can supply its
+         * own branded chrome instead.
+         *
+         * @param mixed $content
+         * @return string
+         */
         protected function normalize_notice_content($content)
         {
             if (!is_string($content) || $content === '') {
@@ -171,6 +266,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             return trim($content);
         }
 
+        /**
+         * Turn a queued notice payload into the branded WordPress admin
+         * notice HTML (or a lightweight "source" div for non-persistent
+         * auto-dismiss notices).
+         *
+         * @param array $notice
+         * @return string
+         */
         protected function render_flash_notice($notice)
         {
             if (!is_array($notice) || empty($notice['notice'])) {
@@ -247,6 +350,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             );
         }
 
+        /**
+         * `admin_notices` callback: render every queued notice and reset
+         * the queue to only the persistent, dismissible ones so one-off
+         * notices are not shown twice.
+         *
+         * @return void
+         */
         public function display_flash_notices()
         {
             $notices = $this->get_flash_notices();
@@ -275,6 +385,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             $this->save_flash_notices($dismissible);
         }
 
+        /**
+         * `admin_notices` callback: pull the diagnostics notifications from
+         * FASTPIXEL_Diag and queue them as flash notices, taking care to
+         * skip "API Key is missing" while the onboarding page has no key
+         * saved yet.
+         *
+         * @return void
+         */
         public function check_diag_tests()
         {
             // Don't show API key missing message on onboarding page
@@ -324,6 +442,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
                 }
             }
         }
+        /**
+         * `admin_enqueue_scripts` callback: register notices.css/notices.js
+         * and localize the `fastpixel_notices` JS object (ajax URL, dismiss
+         * nonce, brand copy and icon URLs).
+         *
+         * @return void
+         */
         public function enqueue_scripts() {
             wp_enqueue_style('fastpixel-notices', FASTPIXEL_PLUGIN_URL . 'inc/backend/assets/notices.css', [], FASTPIXEL_VERSION);
             wp_enqueue_script('fastpixel-notices', FASTPIXEL_PLUGIN_URL . 'inc/backend/assets/notices.js', ['jquery'], FASTPIXEL_VERSION, true);
@@ -345,6 +470,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
             ]);
         }
 
+        /**
+         * `wp_ajax_fastpixel_dismiss_notice` handler: remove the notice from
+         * the queue and, for `diag-*` ids, persist the dismissal in
+         * user-meta so the corresponding diagnostic test does not re-add it.
+         *
+         * @return void JSON response.
+         */
         public function dismiss_notice() {
             check_ajax_referer('fastpixel_dismiss_notice', 'nonce');
 

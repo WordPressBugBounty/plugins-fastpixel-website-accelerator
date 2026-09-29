@@ -1,18 +1,67 @@
 <?php
+/**
+ * FastPixel API key model.
+ *
+ * Loads the plugin's dashboard API key from options, handles hoster
+ * auto-provisioning (raidbox_ / hoster_ prefixes), generation of a
+ * temporary "temp_" key, and expiration checks for that temporary key.
+ * Instantiated as a singleton on file include.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
+    /**
+     * Singleton wrapper around the `fastpixel_api_key` option.
+     *
+     * Bound to the `init` hook (priority 1) and `admin_init` so the option
+     * is available very early but still after WordPress has loaded enough
+     * to expose wp_verify_nonce and friends.
+     */
     class FASTPIXEL_Api_Key {
 
+        /**
+         * Singleton instance.
+         *
+         * @var self|null
+         */
         public static $instance;
+
+        /**
+         * Current API key (may be a temp_ / raidbox_ / hoster_ prefixed value).
+         *
+         * @var string|null
+         */
         //setting trial key
         protected $api_key;
+
+        /**
+         * Whether a redirect has been requested.
+         *
+         * @var bool
+         */
         protected $redirect = false;
+
+        /**
+         * Redirect target URL when $redirect is true.
+         *
+         * @var string
+         */
         protected $redirect_to = '';
+
+        /**
+         * Shared FASTPIXEL_Functions helper instance.
+         *
+         * @var FASTPIXEL_Functions
+         */
         protected $functions;
 
+        /**
+         * Constructor: registers init hooks and self-assigns the singleton.
+         */
         public function __construct() {
             self::$instance = $this;
             $this->functions = FASTPIXEL_Functions::get_instance();
@@ -24,6 +73,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
             add_action('admin_init', [$this, 'init']);
         }
 
+        /**
+         * Bootstraps the model: auto-provisions a hoster key if applicable
+         * and loads the persisted `fastpixel_api_key` option.
+         *
+         * @return void
+         */
         public function init() {
             $this->maybe_set_hoster_api_key();
             //getting api_key
@@ -32,10 +87,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
             }
         }
 
+        /**
+         * @return string|null Current API key (may be temp_ / hoster_ / raidbox_).
+         */
         public function get_key() {
             return $this->api_key;
         }
 
+        /**
+         * Overrides the in-memory API key (does not persist to options).
+         *
+         * @param string $key New API key value.
+         * @return void
+         */
         //added ability to set key for actions(initial screen)
         public function set_key($key)
         {
@@ -44,6 +108,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
             }
         }
 
+        /**
+         * @return self Singleton instance (lazily instantiated if missing).
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -52,10 +119,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
             return self::$instance;
         }
 
+        /**
+         * Persists the in-memory API key to the `fastpixel_api_key` option.
+         *
+         * @return void
+         */
         public function save_key() {
             $this->functions->update_option('fastpixel_api_key', $this->api_key);
         }
 
+        /**
+         * Requests a redirect (internal, only used by callers of the model).
+         *
+         * @param string|false $to Target URL, or false to leave unchanged.
+         * @return void
+         */
         protected function add_redirect($to = false) {
             $this->redirect = true;
             if ($to) {
@@ -63,17 +141,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
             }
         }
 
+        /**
+         * Generates a fresh non-temporary API key from md5(site_url + rand).
+         *
+         * @return void
+         */
         public function init_new_key() {
             if (is_multisite()) {
                 $home = network_site_url();
             } else {
                 $home = site_url();
             }
-            if (function_exists('wp_rand')) {
-                $rand = wp_rand(0, 9999999999);
-            } else if (function_exists('random_int')) {
-                $rand = random_int(0, 9999999999);
-            }
+            $rand = wp_rand(0, 9999999999);
             $this->api_key = md5($home.$rand);
             $this->save_key();
         }
@@ -137,6 +216,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Api_Key')) {
             return $time_elapsed >= $expiration;
         }
 
+        /**
+         * Auto-provisions a hoster-specific API key when the option is empty.
+         *
+         * If FASTPIXEL_DISABLE_ONBOARDING is defined and truthy, the key is
+         * set to "hoster_"; else if RB_DASHBOARD_BASE_URL is defined, the
+         * key is set to "raidbox_". If neither applies (or the option is
+         * already populated), this is a no-op.
+         *
+         * @return void
+         */
         private function maybe_set_hoster_api_key()
         {
             $current_api_key = (string) $this->functions->get_option('fastpixel_api_key', '');

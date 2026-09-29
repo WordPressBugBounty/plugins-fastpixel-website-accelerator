@@ -1,31 +1,89 @@
 <?php
+/**
+ * FastPixel API request client.
+ *
+ * Wraps every outbound HTTPS call to the FastPixel service:
+ * `/api/v1/enqueue` (default, invoked by {@see cache_request()} when the
+ * class posts to `FASTPIXEL_API_URL`), `/api/v1/purge_all` (via
+ * {@see purge_all_request()}) and `/api/v1/uninstall` (via
+ * {@see feedback()}).
+ *
+ * Authentication uses HTTP Basic with `base64(api_key . ":")`, sent via
+ * the `Authorization` header by default; when the `FASTPIXEL_USE_SK`
+ * constant is truthy the encoded value is instead posted in the request
+ * body as the `siteKey` field.
+ *
+ * @package FASTPIXEL
+ */
+
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
-    class FASTPIXEL_Request 
+    /**
+     * FastPixel HTTP API client (singleton).
+     *
+     * Singleton (see {@see self::get_instance()}). Not self-instantiated;
+     * callers must retrieve it via `get_instance()`. Uses `wp_remote_post`
+     * for the actual transport and delegates response interpretation to
+     * {@see FASTPIXEL_Response_Handler}.
+     *
+     * Notes:
+     * - Reads the API key from the `fastpixel_api_key` option; each
+     *   {@see cache_request()} refreshes it in case it was rotated
+     *   (e.g. temp key promoted to real key mid-request).
+     * - Retries once on an "this website is not secure" response, first
+     *   flushing the object cache and sleeping `insecure_retry_delay`
+     *   seconds.
+     * - Multisite / `fastpixel_skip_url_match` skips the postback-domain
+     *   sanity check that normally rejects requests where the reset URL
+     *   host does not start with the REST callback host.
+     */
+    class FASTPIXEL_Request
     {
+        /** @var self|null Singleton instance. */
         public static $instance;
+        /** @var int Non-zero when FASTPIXEL_DEBUG has FLAG_REQUEST set; enables verbose request logging. */
         protected $debug_request = FASTPIXEL_DEBUG & FASTPIXEL_DEBUG::FLAG_REQUEST; //if enabled, request data should be logged
+        /** @var bool When true, validation failures surface as admin notices. */
         protected $display_notices = false; //if enabled, admin notices should be added, TODO: check if this option is required
+        /** @var FASTPIXEL_Functions */
         protected $functions; //variable to store functions class
+        /** @var FASTPIXEL_Notices|null Only populated on admin requests. */
         protected $notices; //variable to store notices class
+        /** @var int wp_remote_post timeout in seconds. */
         protected $connection_timeout = 5; //connection timeout variable
+        /** @var int Seconds to wait before the single retry after an "insecure website" error. */
         protected $insecure_retry_delay = 3; //seconds to wait before one-time retry on insecure website error
 
+        /** @var string Endpoint currently targeted (enqueue/purge_all/uninstall). */
         protected $api_url;
+        /** @var string Raw FastPixel API key from options. */
         protected $api_key;
+        /** @var string Base64 of "<api_key>:" used for HTTP Basic or as siteKey body param. */
         protected $auth_key;
 
+        /** @var string URL to be cached / reset by the FastPixel service. */
         protected $reset_url; //url that should be cached/reset
+        /** @var bool True when the request originates from a mobile visitor. */
+        protected $is_mobile = false;
+        /** @var array<string,mixed> Body payload for the API call. */
         protected $request_data = []; //data that is used in request
+        /** @var array<string,string> HTTP request headers merged into wp_remote_post args. */
         protected $headers = [
             'Content-Type' => 'application/json'
         ];
 
 
-        public function __construct() 
+        /**
+         * Loads the FASTPIXEL_Functions helper and, on admin, the notices
+         * bag; then pulls the current API key from options and precomputes
+         * {@see $auth_key}.
+         *
+         * @return void
+         */
+        public function __construct()
         {
             $this->functions = FASTPIXEL_Functions::get_instance(); //getting functions class
             //getting notices class only for admin
@@ -43,6 +101,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             }
         }
 
+        /**
+         * Singleton accessor.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -51,10 +114,31 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             return self::$instance;
         }
 
+        /**
+         * Toggles emission of admin notices when validation fails.
+         *
+         * @param bool $display Enable/disable notices.
+         * @return void
+         */
         public function set_display_notices($display = false): void {
             $this->display_notices = $display;
         }
 
+        /**
+         * Builds the JSON body posted to `/api/v1/enqueue`.
+         *
+         * Assembles the postback URL, encoding preference, per-module
+         * settings (scripts, styles, images, fonts), mobile flag,
+         * two-phase-loading toggle, custom CSS, vary-cache configuration
+         * and the plugin version.
+         *
+         * `enableTwoPhaseLoading` is always true (6009f0d): the feature is
+         * experimental and has no visible setting, so the registered but
+         * hidden `fastpixel_css_two_phase_loading` option is deliberately
+         * NOT read here anymore (this supersedes the FP#10 fix).
+         *
+         * @return void
+         */
         protected function prepare_request_params(): void {
             $this->request_data = [
                 'url'         => $this->reset_url,
@@ -83,9 +167,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
                 $fonts_settings = FASTPIXEL_Settings_Fonts::get_instance();
                 $this->request_data['settings']['modules']['ReducedFonts'] = $fonts_settings->get_module_settings();
             }
-            $enable_two_phase_loading = $this->functions->get_option('fastpixel_css_two_phase_loading', true);
+            if ($this->functions->has_mobile_cache_configuration()) {
+                $this->request_data['settings']['IsMobile'] = $this->is_mobile;
+            }
             $custom_css = $this->functions->get_option('fastpixel_custom_css', '');
-            $this->request_data['settings']['enableTwoPhaseLoading'] = true; //(bool)$enable_two_phase_loading;
+            // experimental and always on, there is no setting for it
+            $this->request_data['settings']['enableTwoPhaseLoading'] = true;
             $this->request_data['settings']['customCSS'] = (string)$custom_css;
             $vary_cache_enabled = (bool) $this->functions->get_option('fastpixel_vary_cache', false);
             if ($vary_cache_enabled) {
@@ -110,9 +197,23 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             }
         }
 
-        public function cache_request($url = null, $headers = []): bool 
+        /**
+         * Posts an enqueue request to `FASTPIXEL_API_URL` asking the
+         * FastPixel service to (re)generate the cache for `$url`.
+         *
+         * The `$is_mobile` flag is explicit rather than sniffed because
+         * admin and cron contexts have no visitor user agent to inspect.
+         *
+         * @param string|null           $url       Absolute URL to cache/reset.
+         * @param array<string,string>  $headers   Extra request headers merged with defaults.
+         * @param bool                  $is_mobile Whether the request should be treated as mobile.
+         * @return bool True on a validated 200 API response; false otherwise.
+         */
+        //$is_mobile is passed in because admin and cron calls have no visitor user agent
+        public function cache_request($url = null, $headers = [], $is_mobile = false): bool
         {
             FASTPIXEL_Debug::log('[REQUEST] cache_request: called with URL', $url);
+            $this->is_mobile = (bool) $is_mobile;
             if (!empty($url) && filter_var($url, FILTER_VALIDATE_URL)) {
                 $this->reset_url = $url;
             } else {
@@ -147,6 +248,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             return $result;
         }
 
+        /**
+         * Sends a low-cost enqueue request tagged
+         * `X-FastPixel-Pageviews-Probe: 1` against the network/home URL
+         * so the response handler can update the free-limit-reached flag
+         * without doing any real work.
+         *
+         * @return bool True on a 200 queued response.
+         */
         public function probe_pageviews_status(): bool
         {
             $probe_url = is_multisite() ? network_home_url('/') : home_url('/');
@@ -157,18 +266,42 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             ]);
         }
 
+        /**
+         * Posts a purge-all request to `<FASTPIXEL_API_HOST>/api/v1/purge_all`
+         * using the network/home URL as the site identifier. The payload is
+         * rebuilt via {@see prepare_request_params()} (FP#11 fix), so no data
+         * from a prior request on the singleton can leak in. Bypasses
+         * {@see validate()} and posts through {@see do_request()} directly.
+         *
+         * @return bool True on success.
+         */
         public function purge_all_request(): bool
         {
             $this->api_url = FASTPIXEL_API_HOST . '/api/v1/purge_all';
-            if (is_multisite()) {
-                $this->request_data['url'] = network_home_url();
-            } else {
-                $this->request_data['url'] = home_url();
-            }
+            // the site url is what we purge, and do_request() reports the outcome against it
+            $this->reset_url = is_multisite() ? network_home_url() : home_url();
+            $this->prepare_request_params();
             return $this->do_request();
         }
 
 
+        /**
+         * Executes the currently prepared HTTP POST against
+         * {@see $api_url} using `wp_remote_post`.
+         *
+         * Sets HTTP Basic auth via the `Authorization` header unless the
+         * `FASTPIXEL_USE_SK` constant is truthy, in which case the encoded
+         * auth key is inserted into the request body as `siteKey`. On a
+         * decoded "this website is not secure" response the method flushes
+         * the WP object cache, sleeps `insecure_retry_delay` seconds and
+         * retries once with `$allow_retry = false`.
+         *
+         * Success is defined by
+         * {@see FASTPIXEL_Response_Handler::handle_default_api_response()}.
+         *
+         * @param bool $allow_retry False to disable the insecure-website retry.
+         * @return bool
+         */
         protected function do_request(bool $allow_retry = true): bool
         {
             //first we need to check for default wordpress CURL wrapper function and use it (required by CODEX)
@@ -237,6 +370,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             return false;
         }
 
+        /**
+         * Inspects a `wp_remote_post` response and returns true when the
+         * body (raw or JSON-decoded across common fields) contains the
+         * phrase "this website is not secure" (case-insensitive).
+         *
+         * @param mixed $response Raw wp_remote_post response.
+         * @return bool
+         */
         protected function should_retry_after_insecure_website_error($response): bool
         {
             if (!is_array($response)) {
@@ -266,7 +407,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             return strpos($combined_message, 'this website is not secure') !== false;
         }
 
-        protected function validate(): bool 
+        /**
+         * Pre-flight checks that guard {@see cache_request()} before it
+         * hands off to {@see do_request()}. Verifies:
+         * - {@see $api_url} is populated;
+         * - {@see $api_key} is populated (recomputing {@see $auth_key}
+         *   when a race left it empty);
+         * - {@see $reset_url} looks like a http(s) URL that is not a bare
+         *   IPv4 host;
+         * - a REST postback URL is available;
+         * - unless `fastpixel_skip_url_match` is set or the site is a
+         *   multisite, the reset URL host is a prefix of the REST
+         *   callback host (so postbacks can reach the site).
+         *
+         * @return bool True when every check passes.
+         */
+        protected function validate(): bool
         {
             //validating if API url is present
             if (empty($this->api_url)) {
@@ -348,6 +504,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             return true;
         }
 
+        /**
+         * Posts uninstall feedback to `<FASTPIXEL_API_HOST>/api/v1/uninstall`.
+         *
+         * When `$request_data['anonymous']` is explicitly `false`, includes
+         * the admin user's email and name (or falls back to
+         * `admin_email` alone if the user cannot be resolved).
+         *
+         * @param array<string,mixed> $request_data Feedback payload with
+         *                                          `reason`, `details` and
+         *                                          optional `anonymous`.
+         * @return bool True on success.
+         */
         public function feedback($request_data): bool
         {
             $this->api_url = FASTPIXEL_API_HOST . '/api/v1/uninstall';
@@ -363,7 +531,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
                     $this->request_data['data']['user']['first_name'] = $admin->first_name;
                     $this->request_data['data']['user']['last_name'] = $admin->last_name;
                 } else {
-                    $this->request_data['user']['email'] = get_bloginfo('admin_email');
+                    $this->request_data['data']['user']['email'] = get_bloginfo('admin_email');
                 }
             }
             return $this->do_request();

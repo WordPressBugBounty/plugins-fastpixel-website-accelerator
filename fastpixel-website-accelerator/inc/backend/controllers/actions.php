@@ -1,12 +1,42 @@
 <?php
+/**
+ * Backend actions dispatcher plus onboarding + object-cache AJAX handlers.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
+    /**
+     * Dispatches `fastpixel-action` GET/POST requests to the matching
+     * `FASTPIXEL_Action_<name>` class (found in inc/backend/models/actions)
+     * and hosts the AJAX endpoints used by the onboarding flow and the
+     * object-cache test-connection button.
+     *
+     * Self-instantiates at require time (bottom of file). Hooks:
+     *  - `admin_init` — run_action() when a fastpixel-action is present.
+     *  - `wp_ajax_fastpixel_request_new_key`, `_validate_key`, `_check_domain`
+     *    — onboarding AJAX endpoints, all nonced with `fastpixel-onboarding`.
+     *  - `wp_ajax_fastpixel_object_cache_test_connection` — nonced with
+     *    `fastpixel-object-cache-test`, calls the Redis/Memcached PHP
+     *    extensions directly.
+     *
+     * External HTTP: POSTs to FASTPIXEL_DASHBOARD_HOST/free-sign-up-plugin
+     * (default https://dash.fastpixel.io) for free signup and GETs
+     * FASTPIXEL_DOMAIN_API_HOST/read-domain/{domain} to check whether the
+     * current site is already associated with an account.
+     */
     class FASTPIXEL_Backend_Actions extends FASTPIXEL_Backend_Controller
     {
+        /** @var string|null Sanitized fastpixel-action name from the request. */
         private $action;
+
+        /**
+         * Capture the fastpixel-action request parameter and register the
+         * `admin_init` dispatcher plus the four AJAX endpoints.
+         */
         public function __construct()
         {
             parent::__construct();
@@ -26,6 +56,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             add_action('wp_ajax_fastpixel_object_cache_test_connection', [$this, 'ajax_object_cache_test_connection']);
         }
 
+        /**
+         * Instantiate the matching FASTPIXEL_Action_* class, invoke its
+         * do_action(), then honour the returned status: surface any error
+         * as a flash notice and optionally redirect.
+         *
+         * @return void
+         */
         public function run_action()
         {
             //generating class name
@@ -53,7 +90,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
         }
 
         /**
-         * AJAX handler for requesting new API key (free signup)
+         * `wp_ajax_fastpixel_request_new_key` handler: free-signup POST that
+         * builds a multipart/form-data body and posts it to
+         * FASTPIXEL_DASHBOARD_HOST (or https://dash.fastpixel.io by default)
+         * at `/free-sign-up-plugin`. On success stores the returned API key
+         * via FASTPIXEL_Api_Key, clears the "skip onboarding" timestamp and
+         * returns a redirect URL to the JS caller. On failure returns a rich
+         * debug payload including the raw response body.
+         *
+         * Nonce: `fastpixel-onboarding`. Requires the tos=1 flag.
+         *
+         * @return void JSON response.
          */
         public function ajax_request_new_key()
         {
@@ -261,7 +308,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
         }
 
         /**
-         * AJAX handler for validating/saving existing API key
+         * `wp_ajax_fastpixel_validate_key` handler: validates an existing
+         * API key against the FastPixel dashboard (delegated to
+         * FASTPIXEL_Action_Validate_Key::validate_api_key()) and, on
+         * success, persists it via FASTPIXEL_Api_Key + clears the skip
+         * timestamp.
+         *
+         * Nonce: `fastpixel-onboarding`.
+         *
+         * @return void JSON response.
          */
         public function ajax_validate_key()
         {
@@ -275,7 +330,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             $api_key = isset($_POST['api_key']) ? sanitize_text_field(wp_unslash($_POST['api_key'])) : '';
             
             // Validate API key
-            $validation_result = FASTPIXEL_Action_Validate_Key::validate_api_key($api_key);
+            $validation_result = FASTPIXEL_Action_Validate_Key::validate_api_key($api_key, wp_parse_url(get_site_url(), PHP_URL_HOST));
 
             if (!$validation_result['valid']) {
                 wp_send_json_error([
@@ -306,7 +361,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
         }
 
         /**
-         * AJAX handler for checking if the current domain is already associated with a FastPixel account
+         * `wp_ajax_fastpixel_check_domain` handler: asks the FastPixel
+         * domain-lookup service (FASTPIXEL_DOMAIN_API_HOST/read-domain/
+         * {domain}) whether the current site's domain is already tied to a
+         * FastPixel account. The detected domain and target URL run through
+         * the `fastpixel/onboarding/domain_check_domain` and
+         * `fastpixel/onboarding/domain_check_url` filters so tests / hosts
+         * can override them.
+         *
+         * Nonce: `fastpixel-onboarding`.
+         *
+         * @return void JSON response with has_account / email / status /
+         *              unlimited / domain / raw.
          */
         public function ajax_check_domain()
         {
@@ -393,7 +459,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
         }
 
         /**
-         * AJAX handler for testing Object Cache connection from settings UI.
+         * `wp_ajax_fastpixel_object_cache_test_connection` handler used by
+         * the Object Cache tab. Validates capability (manage_options) and
+         * the `fastpixel-object-cache-test` nonce, checks that the chosen
+         * PHP extension is loaded, then routes to test_redis_connection()
+         * or test_memcached_connection() and reports back with a
+         * human-readable success/error message.
+         *
+         * @return void JSON response.
          */
         public function ajax_object_cache_test_connection()
         {
@@ -469,6 +542,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             ], 400);
         }
 
+        /**
+         * Open a Redis connection with the supplied settings, optionally
+         * authenticate, select the requested DB and PING it. All calls are
+         * `@`-suppressed so the return values drive the result.
+         *
+         * @param array $settings Connection settings.
+         * @return array{ok:bool,message:string}
+         */
         private function test_redis_connection(array $settings)
         {
             if (!class_exists('Redis')) {
@@ -571,6 +652,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             }
         }
 
+        /**
+         * Open a Memcached connection with the supplied settings, optionally
+         * set SASL credentials, add the server and verify at least one
+         * non-placeholder version string.
+         *
+         * @param array $settings Connection settings.
+         * @return array{ok:bool,message:string}
+         */
         private function test_memcached_connection(array $settings)
         {
             if (!class_exists('Memcached')) {
@@ -667,6 +756,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             }
         }
 
+        /**
+         * Whitelist the caching method: 'redis', 'memcached' or 'disabled'.
+         *
+         * @param mixed $value Raw method string.
+         * @return string
+         */
         private function normalize_object_cache_method($value)
         {
             $method = strtolower($this->normalize_string($value));
@@ -682,6 +777,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             return $method;
         }
 
+        /**
+         * @param mixed $value
+         * @return string Trimmed string, or '' when non-scalar.
+         */
         private function normalize_string($value)
         {
             if (!is_scalar($value)) {
@@ -690,6 +789,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             return trim((string) $value);
         }
 
+        /**
+         * @param mixed $value
+         * @param int   $default Fallback when the value is not numeric.
+         * @return int
+         */
         private function normalize_int($value, $default = 0)
         {
             if ($value === '' || $value === null) {
@@ -701,6 +805,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             return (int) $default;
         }
 
+        /**
+         * @param mixed $host
+         * @return bool True when the host looks like a UNIX socket path.
+         */
         private function is_unix_socket($host)
         {
             return is_string($host) && ($host !== '') && (strpos($host, '/') === 0 || strpos($host, 'unix://') === 0);

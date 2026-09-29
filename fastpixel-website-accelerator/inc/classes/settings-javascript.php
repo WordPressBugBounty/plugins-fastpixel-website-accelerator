@@ -1,15 +1,42 @@
 <?php
+/**
+ * FastPixel JavaScript/CSS-module settings adapter.
+ *
+ * Translates the JavaScript optimization mode, GDPR/exclusion rules and
+ * CSS exclusion rules stored in options into the `ScriptRewrite` and
+ * `StyleRewrite` module payloads sent to the FastPixel API.
+ *
+ * @package FASTPIXEL
+ */
+
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
-    class FASTPIXEL_Settings_Javascript 
+    /**
+     * JavaScript/CSS settings provider (singleton).
+     *
+     * Singleton (see {@see self::get_instance()}). Not self-instantiated;
+     * {@see FASTPIXEL_Request::prepare_request_params()} lazy-loads it.
+     * If `FASTPIXEL_Functions` is not available at construction time the
+     * instance stays disabled and both public getters return empty
+     * arrays.
+     */
+    class FASTPIXEL_Settings_Javascript
     {
+        /** @var self|null Singleton instance. */
         public static $instance;
+        /** @var bool True once dependencies are resolved. */
         protected $enabled = false;
+        /** @var FASTPIXEL_Functions */
         protected $functions;
 
+        /**
+         * Loads the Functions helper and marks the instance enabled.
+         *
+         * @return void
+         */
         public function __construct()
         {
             if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
@@ -19,6 +46,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
             $this->functions = FASTPIXEL_Functions::get_instance();
         }
 
+        /**
+         * Singleton accessor.
+         *
+         * @return self
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -27,6 +59,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
             return self::$instance;
         }
 
+        /**
+         * Returns the `ScriptRewrite` module payload.
+         *
+         * Uses `fastpixel_javascript_optimization` (1 = optimize,
+         * 2 = delay critical, 3 = do not optimize) to decide whether the
+         * module is enabled and to set the `rdelay` window (`0` for
+         * optimize, one day in ms for delay critical).
+         *
+         * Also merges user-defined exclusion/nodelay rules
+         * ({@see get_asset_exclusion_settings()}) and honours the GDPR
+         * exclusion toggle.
+         *
+         * @return array<string,mixed> Empty when the class is not enabled.
+         */
         public function get_module_settings(): array {
             if ($this->enabled == true) {
                 // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- data is not connected to wordpress query.
@@ -73,6 +119,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
             return [];
         }
 
+        /**
+         * Returns the `StyleRewrite` module payload consisting only of the
+         * combined exclusion list drawn from `fastpixel_css_exclusion_rules`.
+         *
+         * @return array<string,mixed> Empty when the class is not enabled.
+         */
         public function get_style_module_settings(): array {
             if ($this->enabled == true) {
                 $rules = $this->get_asset_exclusion_settings('fastpixel_css_exclusion_rules', false, false, 'css');
@@ -86,6 +138,26 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
             return [];
         }
 
+        /**
+         * Normalises the exclusion-rules array stored in `$option_name`
+         * into the `exclude` / `nodelay` structure the API expects.
+         *
+         * Each stored rule is either a plain string or a regex (based on
+         * `rule['type']`); rules opted into no-delay behaviour go into the
+         * `nodelay` bucket instead of `exclude` when `$allow_nodelay` is
+         * true. Regexes are wrapped by {@see format_regexp()}.
+         *
+         * When `$pull_legacy` is true and no rules exist, falls back to
+         * {@see get_legacy_javascript_exclusions()}. Finally, the
+         * `exclude` bucket is exposed to the `fastpixel/asset_exclusions`
+         * filter (used by auto-exclusions modules).
+         *
+         * @param string $option_name    Name of the option holding a JSON-encoded rules array.
+         * @param bool   $allow_nodelay  Whether to honour `behavior = nodelay`.
+         * @param bool   $pull_legacy    Whether to fall back to the legacy plain-text options.
+         * @param string $context        Context passed to the `fastpixel/asset_exclusions` filter (e.g. `javascript`, `css`).
+         * @return array{exclude:array,nodelay:array}
+         */
         protected function get_asset_exclusion_settings($option_name, $allow_nodelay = true, $pull_legacy = false, $context = 'javascript'): array {
             $settings = [
                 'exclude' => [
@@ -136,6 +208,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
             return $settings;
         }
 
+        /**
+         * Reads the pre-2.x newline-separated exclusion options
+         * (`fastpixel_javascript_excludes` for strings,
+         * `fastpixel_javascript_excludes_regexp` for regexes) and returns
+         * them in the `{strings, regexps}` structure used elsewhere.
+         *
+         * @return array{strings:array<int,string>,regexps:array<int,object>}
+         */
         protected function get_legacy_javascript_exclusions(): array {
             $exclude = [
                 'strings' => [],
@@ -163,6 +243,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
             return $exclude;
         }
 
+        /**
+         * Wraps a regex source string in the `{type, source, flags}`
+         * object literal expected by the FastPixel API.
+         *
+         * @param string $source Raw regex source.
+         * @return object
+         */
         protected function format_regexp($source) {
             return (object) ['type' => 'RegExp', 'source' => $source, 'flags' => 'i'];
         }

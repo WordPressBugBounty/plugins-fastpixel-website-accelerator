@@ -1,4 +1,25 @@
 <?php
+/**
+ * Diagnostics tab view (settings page fragment).
+ *
+ * Rendered by FASTPIXEL_Tab_Diag (inc/backend/controllers/tabs/diagnostics.php)
+ * via FASTPIXEL_UI_Tab::show_view(); $this is the tab controller
+ * instance, and $this->diag is the FASTPIXEL_Diag singleton exposing
+ * get_tests_results().
+ *
+ * Iterates FASTPIXEL_Diag::get_tests_results() to render one row (or
+ * one grouped sub-table for array-style tests) per registered
+ * diagnostic; the row is styled passed/failed based on the test result.
+ * A second table lists plugins detected by
+ * FASTPIXEL_Auto_Exclusions::get_active_integrations() so the site
+ * owner can see which special integrations are currently applied.
+ *
+ * Expected in scope:
+ *   $this       - FASTPIXEL_Tab_Diag instance.
+ *   $this->diag - FASTPIXEL_Diag singleton with get_tests_results().
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;

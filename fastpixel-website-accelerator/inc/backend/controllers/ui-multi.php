@@ -1,9 +1,32 @@
 <?php
+/**
+ * Multisite backend UI controller.
+ *
+ * Registers the FastPixel admin menu, network-admin menu, and admin-bar
+ * node for a multisite WordPress install. Instantiated by
+ * inc/backend/controllers/ui.php on the `init` action when is_multisite() is true.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Multi')) {
+    /**
+     * Admin-menu and admin-bar wiring for multisite installs.
+     *
+     * Extends the abstract FASTPIXEL_UI base. Uses the inherited
+     * self::$instance property to expose a singleton via get_instance().
+     * Hooks:
+     *  - `admin_bar_menu` (priority 90) — top-bar FastPixel node.
+     *  - `admin_menu` — per-site admin menu.
+     *  - `network_admin_menu` — network admin menu (requires manage_network).
+     */
     class FASTPIXEL_UI_Multi extends FASTPIXEL_UI
     {
+        /**
+         * Wire admin-menu, network-admin-menu, and admin-bar hooks and record
+         * the singleton instance on the inherited $instance property.
+         */
         public function __construct()
         {
             parent::__construct();
@@ -13,6 +36,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Multi')) {
             add_action('network_admin_menu', [$this, 'network_admin_menu']);
         }
 
+        /**
+         * Return the multisite UI singleton, creating it on first access.
+         *
+         * @return FASTPIXEL_UI_Multi
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -21,6 +49,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Multi')) {
             return self::$instance;
         }
 
+        /**
+         * Register the per-site FastPixel top-level menu and Dashboard submenu.
+         *
+         * When FASTPIXEL_LEFT_MENU_PURGE is defined and truthy, also adds a
+         * nonced Purge All Cache submenu link.
+         *
+         * @return void
+         */
         public function admin_menu()
         {
             add_menu_page(FASTPIXEL_NAME, FASTPIXEL_NAME, 'manage_options', FASTPIXEL_TEXTDOMAIN . '-settings', [$this, 'settings_page'], ($this->icon_url ? $this->icon_url : ''), 99);
@@ -32,11 +68,26 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Multi')) {
             }
         }
 
+        /**
+         * Register the Network Admin FastPixel top-level menu.
+         *
+         * Requires the manage_network capability.
+         *
+         * @return void
+         */
         public function network_admin_menu()
         {
             add_menu_page(FASTPIXEL_NAME, FASTPIXEL_NAME, 'manage_network', FASTPIXEL_TEXTDOMAIN . '-settings', [$this, 'settings_page'], ($this->icon_url ? $this->icon_url : null), 99);
         }
 
+        /**
+         * Render the FastPixel node (and children) in the WordPress admin bar
+         * for multisite. Adds the brand node, an optional Settings link (only
+         * for users with manage_network when not on the network admin), the
+         * inherited single-item purge button, and a nonced Purge All Cache link.
+         *
+         * @return void
+         */
         public function admin_bar()
         {
             if (!$this->check_capabilities()) {
@@ -77,6 +128,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI_Multi')) {
             ]);
         }
 
+        /**
+         * Whether the current user can manage the network.
+         *
+         * @return bool True when the user has manage_network.
+         */
         protected function check_network_capabilities()
         {
             // check user capabilities

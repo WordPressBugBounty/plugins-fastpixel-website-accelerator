@@ -1,18 +1,36 @@
 <?php
+/**
+ * URL wrapper used by the caching pipeline.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
+    /**
+     * Parses and normalizes a request URL for cache-key generation.
+     *
+     * Not a singleton; construct one per URL. Applies four independent transformations
+     * in this order: strip FastPixel control params (fastpixeldebug, fastpixeldisable,
+     * nocache, epc_nocache), strip known ad/analytics tracking params, apply the
+     * "ignore unregistered params" whitelist from the config model, and (optionally)
+     * strip every query param entirely. The class runs early inside advanced-cache.php
+     * so it cannot rely on native WP functions like wp_parse_url.
+     */
     class FASTPIXEL_Url {
-        
+
+        /** @var bool When true, verbose logs are written via FASTPIXEL_Debug. */
         protected $debug = false;
+        /** @var string[] Non-tracking control params always stripped from cache keys. */
         private $params_to_trim = [
             "fastpixeldebug",
             "fastpixeldisable",
             "nocache",
             "epc_nocache"
         ];
+        /** @var string[] Advertising / analytics tracking params stripped from cache keys. */
         //some known tracking params list
         private $tracking_params = [
             // Google Analytics (utm_)
@@ -153,20 +171,44 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             "dclid",
             "gclsrc"
         ];
+        /** @var string Untouched input URL (or reconstructed request URL when none given). */
         private $original_url;
+        /** @var string Rendered URL after query filtering, produced by clear_url(). */
         private $url;
+        /** @var string|null Lowercased scheme (http/https). */
         private $scheme;
+        /** @var int|string|null Port fragment when present. */
         private $port;
+        /** @var string|null Lowercased host. */
         private $host;
+        /** @var string Lowercased URL path, defaulting to '/'. */
         private $path;
+        /** @var string|null Filtered query string, or null when stripped/empty. */
         private $query;
+        /** @var string Filesystem-safe cache key path derived by generate_path(). */
         private $url_path;
+        /** @var bool When true, drop the query string entirely from cache keys. */
         protected $strip_params;
 
+        /**
+         * @param int|string|null $url          Post ID (numeric → get_permalink),
+         *                                      absolute URL string, or null to derive from $_SERVER.
+         * @param bool            $strip_params When true, query string is discarded before
+         *                                      generate_path() and get_url() run.
+         *
+         * Resolution order: non-empty numeric id → get_permalink(); valid absolute URL string →
+         * used as is; otherwise under WP_CLI → empty object (there is no HTTP request to read);
+         * otherwise → get_data_from_request(). When the resolved URL is empty or not a string
+         * (e.g. get_permalink() returned false for an unknown post) the object is left empty:
+         * scheme/host/query/url_path stay null, get_url_path() returns '' (string cast).
+         * Note that 0 / '0' / '' / relative paths fall through to the request branch outside WP-CLI,
+         * so callers passing an unset post id get the CURRENT request URL back.
+         *
+         * FP#32 fixed (b76e4fc + d4ad79b): WP_CLI no longer short-circuits explicitly passed post ids
+         * and URLs. Merging the two independent fixes left a second `defined('WP_CLI')` check inside
+         * the final else branch that can never be true there (dead code, harmless).
+         */
         public function __construct($url = null, $strip_params = false) {
-            if (defined('WP_CLI')) {
-                return;
-            }
             $this->strip_params = $strip_params;
             if (!empty($url) && is_numeric($url) && function_exists('get_permalink')) {
                 $this->original_url = get_permalink($url);
@@ -175,11 +217,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
                 }
             } else if (is_string($url) && !empty($url) && filter_var($url, FILTER_VALIDATE_URL)) {
                 $this->original_url = $url;
+            } else if (defined('WP_CLI')) {
+                //under wp-cli there is no http request to read the url from, so an url can only come
+                //from an explicit post id or url, leaving the object empty otherwise
+                return;
             } else {
+                //there is no http request to read the url from in cli context, explicitly
+                //passed urls and post ids above are parsed normally
+                if (defined('WP_CLI')) {
+                    return;
+                }
                 $this->original_url = $this->get_data_from_request();
                 if ($this->debug) {
                     FASTPIXEL_DEBUG::log('Class FASTPIXEL_Url: Getting URL from Request', $this->original_url);
                 }
+            }
+            //get_permalink() returns false for unknown posts, nothing can be parsed out of that
+            if (empty($this->original_url) || !is_string($this->original_url)) {
+                return;
             }
             /*
              * can't use here wordpress native function wp_parse_url because this function fires early in advanced-cache.php
@@ -200,6 +255,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             $this->clear_url();
         }
 
+        /**
+         * Resolves the request host name, preferring HTTP_HOST, then WP_HOME, then SERVER_NAME.
+         *
+         * @return string Trimmed host name (no trailing slash), empty string on total failure.
+         */
         protected function get_request_host_name() {
             $host_name = '';
             if (!empty($_SERVER['HTTP_HOST'])) {
@@ -212,6 +272,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             return rtrim($host_name, '/');
         }
 
+        /**
+         * Normalizes a proto candidate (e.g. HTTP_X_FORWARDED_PROTO) to 'http'/'https'.
+         * Handles comma-separated proxy lists by picking the first non-empty value.
+         *
+         * @param string|null         $proto_value Raw proto candidate value.
+         * @param FASTPIXEL_Functions $functions   Sanitization helper.
+         * @return string|null 'http' or 'https' when recognizable, null otherwise.
+         */
         protected function normalize_proto($proto_value, $functions) {
             if (empty($proto_value)) {
                 return null;
@@ -235,6 +303,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             return null;
         }
 
+        /**
+         * Reconstructs the request URL from $_SERVER when no explicit URL was passed to __construct().
+         *
+         * @return string Escaped URL like "<proto>://<host>/<request_uri>".
+         */
         protected function get_data_from_request()
         {
             $functions = FASTPIXEL_Functions::get_instance();
@@ -255,13 +328,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
                 $proto . '://' . $functions->sanitize_text_field($this->get_request_host_name()) . '/' . $functions->sanitize_text_field(ltrim(!empty($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '', '/'))
             );
         }
+        /** @return string Lowercased URL path component (defaults to '/'). */
         public function get_path()
         {
             return $this->path;
         }
+        /** @return string Lowercased cache-key path built by generate_path(); '' for an empty (unresolved) object. */
         public function get_url_path() {
-            return strtolower($this->url_path);
+            return strtolower((string) $this->url_path);
         }
+        /**
+         * Builds the filesystem-safe cache-key path: host + (port) + trimmed path + '/'
+         * + '_' + underscore-escaped query when non-empty.
+         *
+         * @return void
+         */
         private function generate_path() {
             $this->url_path = $this->host . 
             (!empty($this->port) ? $this->port : '') . 
@@ -269,17 +350,27 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             (!empty($this->query) ? '_' : '') . 
             (!empty($this->query) ? preg_replace('/[^a-zA-Z0-9]/', '_', $this->query) . '/' : '');
         }
+        /** @return string Reassembled URL derived from current scheme/host/port/path/query. */
         public function get_url() {
             //temporary done dynamic url generation
             return $this->scheme . '://' . $this->host . (!empty($this->port) ? $this->port : '') . $this->path . (!empty($this->query) ? '?' . $this->query : '');
         }
+        /** @return string|null Lowercased host. */
         public function get_host() {
             return $this->host;
         }
+        /** @return string|null Filtered query string, null when stripped/empty. */
         public function get_query() {
             return $this->query;
         }
 
+        /**
+         * Removes tracking params (UTM, fbclid, gclid, etc.) and FastPixel control params
+         * (fastpixeldebug, fastpixeldisable, nocache, epc_nocache) from the query string.
+         *
+         * @param string $query_params Raw query string (no leading '?').
+         * @return string Rebuilt query string with the disallowed keys removed.
+         */
         public function remove_tracking_params($query_params) {
             parse_str($query_params, $params_array);
             ksort($params_array);
@@ -294,6 +385,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             return $this->http_build_query($params_array);
         }
 
+        /**
+         * Applies the "Ignore Unregistered Parameters" whitelist from the config model.
+         *
+         * When the toggle is off the query is returned unchanged. When on with an empty
+         * whitelist the query is dropped entirely and $strip_params is forced to true so
+         * downstream consumers observe the strip. Otherwise, only keys in the whitelist
+         * are kept.
+         *
+         * @param string|null $query_params Raw query string prior to whitelist filtering.
+         * @return string|null Filtered query string, or null when nothing remains.
+         */
         protected function filter_query_params($query_params) {
             if (empty($query_params)) {
                 return null;
@@ -331,12 +433,27 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             }
             return $this->http_build_query($filtered);
         }
+        /**
+         * Populates $this->url with a canonical form: original URL minus its query,
+         * enforced trailing slash, then the filtered query string reappended.
+         *
+         * @return void
+         */
         public function clear_url()
         {
             $url = preg_replace('/\?.*$/i', '', $this->original_url);
             $this->url = (rtrim($url, '/') . '/') . ($this->query ? '?' . $this->query : '');
         }
-        public function add_query_param($name, $value = null) {
+
+        /**
+         * Adds a query parameter to the current query string when it is not already present.
+         *
+         * @param string $name  Parameter name; empty aborts.
+         * @param mixed  $value Parameter value; null is coerced to '' (FP#34 fix)
+         *                      so flag params survive http_build_query().
+         * @return false|void False when $name is empty; otherwise updates $this->query in place.
+         */
+        public function add_query_param($name, $value = '') {
             if (empty($name)) {
                 return false;
             }
@@ -346,11 +463,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
                 $params_array = [];
             }
             if (!in_array($name, array_keys($params_array))) {
-                $params_array[$name] = $value;
+                // http_build_query drops null values, so a flag param would vanish
+                $params_array[$name] = $value === null ? '' : $value;
             }
             $this->query = $this->http_build_query($params_array);
         }
 
+        /**
+         * Rebuilds a query string, urldecoded so plain ASCII keys stay readable.
+         *
+         * @param array $input_array Key/value pairs to serialize.
+         * @return string URL-decoded query string, or '' when http_build_query is unavailable.
+         */
         public function http_build_query($input_array) {
             if (function_exists('http_build_query')) {
                 return urldecode(http_build_query($input_array));
@@ -358,10 +482,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             return '';
         }
 
+        /** @return bool True when query params were stripped for this URL. */
         public function params_stripped() {
             return $this->strip_params;
         }
 
+        /** @return string The untouched input URL as received by __construct(). */
         public function get_original_url() {
             return $this->original_url;
         }

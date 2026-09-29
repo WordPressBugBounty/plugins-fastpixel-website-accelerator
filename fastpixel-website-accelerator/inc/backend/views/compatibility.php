@@ -1,4 +1,20 @@
 <?php
+/**
+ * Compatibility tab view (settings page fragment).
+ *
+ * Rendered by FASTPIXEL_Tab_Compatibility (inc/backend/controllers/tabs/compatibility.php)
+ * via FASTPIXEL_UI_Tab::show_view(); $this is the tab controller instance.
+ *
+ * Emits the standard WordPress Settings API scaffolding for the
+ * compatibility settings page: any queued admin notices, the nonce and
+ * option-group hidden fields, the compatibility settings sections and
+ * a native Save Settings submit button.
+ *
+ * Expected in scope:
+ *   $this - FASTPIXEL_Tab_Compatibility instance.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit; 

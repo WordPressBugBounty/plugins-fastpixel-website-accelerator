@@ -1,4 +1,24 @@
 <?php
+/**
+ * Onboarding wizard view (settings page fragment).
+ *
+ * Included by FASTPIXEL_UI (inc/backend/models/ui.php) instead of the
+ * regular tab renderer when the plugin has no valid API key on file,
+ * so first-run users see this wizard before the normal settings tabs.
+ *
+ * Renders two side-by-side panels ("New user?" for e-mail signup +
+ * ToS/Privacy consent, and "Already have an account?" for entering an
+ * existing API key), followed by a Continue button that the front-end
+ * JS handler uses to submit the appropriate onboarding action. If
+ * FASTPIXEL_API_KEY is defined the API-key input and e-mail input are
+ * disabled so the constant-provided key wins.
+ *
+ * Expected in scope:
+ *   No caller-supplied variables. Locals are computed here from
+ *   FASTPIXEL_Functions and FASTPIXEL_Api_Key singletons.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
@@ -75,11 +95,11 @@ $disabled = $is_editable ? '' : 'disabled';
                                     <?php
                                     printf(
                                         esc_html__('I have read and I agree to the %s Terms of Service %s and the %s Privacy Policy %s (%s GDPR compliant %s).', 'fastpixel-website-accelerator'),
-                                        '<a href="https://fastpixel.io/terms" target="_blank">',
+                                        '<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/terms', 'plugin_onboarding')) . '" target="_blank">',
                                         '</a>',
-                                        '<a href="https://fastpixel.io/privacy" target="_blank">',
+                                        '<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/privacy', 'plugin_onboarding')) . '" target="_blank">',
                                         '</a>',
-                                        '<a href="https://fastpixel.io/privacy#gdpr" target="_blank">',
+                                        '<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/privacy#gdpr', 'plugin_onboarding')) . '" target="_blank">',
                                         '</a>'
                                     );
                                     ?>

@@ -1,17 +1,47 @@
 <?php
+/**
+ * CSS settings tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
+    /**
+     * "CSS" tab in the FastPixel settings screen.
+     *
+     * Options handled here:
+     *  - `fastpixel_css_two_phase_loading` (bool, hidden UI). Still registered
+     *    and rendered by field_two_phase_loading_cb() when un-hidden, but the
+     *    request payload ignores it since 6009f0d (always on), so the stored
+     *    value currently has no effect.
+     *  - `fastpixel_css_exclusion_rules` (JSON list of URL/regex exclusions).
+     *  - `fastpixel_custom_css` (raw CSS appended to the critical CSS,
+     *    validated for balanced braces and rejected if HTML tags are found).
+     *
+     * Self-instantiates at require time. Hooks:
+     *  - `fastpixel/tabs/loaded` (priority 13) — save handler.
+     *  - `fastpixel/settings_tab/purge_all` (priority 12) — signals when
+     *    the exclusion rules change and a global purge is required.
+     */
     class FASTPIXEL_Tab_Css extends FASTPIXEL_UI_Tab
     {
+        /** @var string Tab slug used in URLs. */
         protected $slug = 'css';
+        /** @var float Sort order (float so it can slot between integer tabs). */
         protected $order = 4.5;
+        /** @var string|false Validation error code ('html' or 'braces') or false. */
         protected $custom_css_error = false;
+        /** @var string|null Unsaved CSS retained for redisplay when validation fails. */
         protected $custom_css_value = null;
+        /** @var bool Whether saving this tab should trigger a full cache purge. */
         protected $purge_all = false;
 
+        /**
+         * Localize the label and register the save/purge hooks.
+         */
         public function __construct() {
             parent::__construct();
             $this->name = esc_html__('CSS', 'fastpixel-website-accelerator');
@@ -19,6 +49,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             add_filter('fastpixel/settings_tab/purge_all', [$this, 'get_purge_all_status'], 12, 1);
         }
 
+        /**
+         * Filter callback that ORs the tab's purge-all decision into the
+         * global `fastpixel/settings_tab/purge_all` flag.
+         *
+         * @param bool $status Incoming filter value.
+         * @return bool Effective purge-all decision.
+         */
         public function get_purge_all_status($status)
         {
             if ($status == true) {
@@ -27,6 +64,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             return $this->purge_all;
         }
 
+        /**
+         * Register CSS-related options and their Settings API fields.
+         *
+         * The two-phase loading field is currently hidden behind a local
+         * `$show_two_phase_loading` flag.
+         *
+         * @return void
+         */
         public function settings() {
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_css_two_phase_loading', [
                 'type'    => 'boolean',
@@ -83,6 +128,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             );
         }
 
+        /**
+         * Render the (currently hidden) two-phase loading checkbox.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_two_phase_loading_cb($args) {
             $enabled = $this->functions->get_option('fastpixel_css_two_phase_loading', true);
             $this->be_functions->print_checkbox([
@@ -93,6 +144,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             ], true);
         }
 
+        /**
+         * Render the Custom CSS textarea, using the last unsaved value
+         * (with error banner) when validation previously failed.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_custom_css_cb($args) {
             $custom_css = stripslashes($this->functions->get_option('fastpixel_custom_css'));
             if ($this->custom_css_value !== null) {
@@ -120,6 +178,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             ], true);
         }
 
+        /**
+         * Render the CSS exclusion-rules editor (URL / RegExp entries).
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_css_exclusion_rules_cb($args) {
             $rules = $this->be_functions->sanitize_asset_exclusion_rules($this->functions->get_option('fastpixel_css_exclusion_rules', ''), false);
             $description = esc_html__('Stylesheets matching these rules will be excluded from CSS optimization. Use URL for simple text matches and RegExp only for advanced patterns.', 'fastpixel-website-accelerator');
@@ -134,6 +198,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             ], true);
         }
 
+        /**
+         * Sanitize callback for the custom CSS option.
+         *
+         * When validation fails, keeps the previously stored value; otherwise
+         * runs sanitize_textarea_field() on the submission.
+         *
+         * @param string $value Incoming raw CSS.
+         * @return string Value that will be persisted.
+         */
         public function sanitize_fastpixel_custom_css($value) {
             $error = $this->validate_fastpixel_custom_css($value);
             if ($error !== '') {
@@ -143,6 +216,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             return $sanitized;
         }
 
+        /**
+         * Validate a custom-CSS submission.
+         *
+         * @param string $value Raw CSS text.
+         * @return string 'html' when HTML tags are present, 'braces' when
+         *                the block-braces are unbalanced, '' when valid.
+         */
         protected function validate_fastpixel_custom_css($value) {
             if (preg_match('/<[^>]+>/', $value)) {
                 return 'html';
@@ -153,6 +233,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             return '';
         }
 
+        /**
+         * Whether the value contains balanced '{' / '}' characters.
+         *
+         * @param string $value Raw CSS text.
+         * @return bool True when balanced.
+         */
         protected function has_balanced_braces($value) {
             $depth = 0;
             $length = strlen($value);
@@ -170,6 +256,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Css')) {
             return $depth === 0;
         }
 
+        /**
+         * Persist the CSS options from a validated POST.
+         *
+         * Guards on: POST + non-AJAX + valid fastpixel-settings nonce +
+         * fastpixel-action == save_settings. Flips `$purge_all` when the
+         * exclusion rules change; keeps the unsaved custom CSS around when
+         * validation fails so the user can correct it.
+         *
+         * @return void
+         */
         public function save_options() {
             if (sanitize_text_field($_SERVER['REQUEST_METHOD']) !== 'POST' || (defined('DOING_AJAX') && DOING_AJAX) ||
                 check_admin_referer('fastpixel-settings', 'fastpixel-nonce') == false ||

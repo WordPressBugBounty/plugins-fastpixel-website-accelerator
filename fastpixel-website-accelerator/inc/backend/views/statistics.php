@@ -1,4 +1,23 @@
 <?php
+/**
+ * Statistics tab view (settings page fragment).
+ *
+ * Rendered by FASTPIXEL_Tab_Statistics
+ * (inc/backend/controllers/tabs/statistics.php) via
+ * FASTPIXEL_UI_Tab::show_view(); $this is the tab controller instance.
+ *
+ * Pulls aggregate cache-usage numbers from FASTPIXEL_Stats::get_stats()
+ * (hit ratio, hits, misses, total requests) and renders them as summary
+ * cards, followed by two empty <canvas> elements (daily + hourly) that
+ * the front-end Chart.js script populates over AJAX. A "Reset
+ * Statistics" button at the bottom triggers a JS handler that clears
+ * the counters.
+ *
+ * Expected in scope:
+ *   $this - FASTPIXEL_Tab_Statistics instance.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;

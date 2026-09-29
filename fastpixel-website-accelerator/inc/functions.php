@@ -1,27 +1,65 @@
 <?php
+/**
+ * FastPixel shared helpers: file I/O, options, drop-in template rendering, vary-cache
+ * bookkeeping, mobile detection and cache metadata management.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 use Exception;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
-    class FASTPIXEL_Functions 
+    /**
+     * Singleton providing every low-level helper the frontend cache pipeline and admin UI
+     * need to talk to wp-config.php, WP_Filesystem, the cache directory tree, WordPress
+     * options (site or blog scoped), and the two %%TOKEN%%-templated drop-ins
+     * (advanced-cache.php, object-cache.php).
+     *
+     * Self-instantiates at the bottom of this file. Construction resolves the wp-config.php
+     * path, reads the WP_CACHE constant, sets template + drop-in destinations, ensures the
+     * cache directory tree exists, and hooks 'updated_option' so a siteurl/home change
+     * re-bakes advanced-cache.php.
+     */
+    class FASTPIXEL_Functions
     {
+        /** @var bool Verbose debug logging flag (currently always false). */
         protected $debug = false;
+        /** @var self|null Singleton reference. */
         protected static $instance;
+        /** @var string Absolute path to the advanced-cache.php template inside the plugin. */
         protected $ac_sample;
+        /** @var string Absolute destination path for the wp-content/advanced-cache.php drop-in. */
         protected $ac_file;
+        /** @var string Absolute path to the object-cache.php template inside the plugin. */
         protected $oc_sample;
+        /** @var string Absolute destination path for the wp-content/object-cache.php drop-in. */
         protected $oc_file;
+        /** @var string Backup path used to preserve a foreign object-cache.php before overwrite. */
         protected $oc_backup;
+        /** @var string Most recent error message produced by the object-cache sync/write paths. */
         protected $object_cache_last_error = '';
+        /** @var bool Whether the WP_CACHE constant was defined and truthy at bootstrap. */
         protected $wp_cache_status;
+        /** @var string Absolute path to the active wp-config.php. */
         protected $wp_config_path;
+        /** Name of the WordPress constant that turns advanced-cache.php on. */
         const FASTPIXEL_CACHE_VAR_NAME = 'WP_CACHE';
+        /** Marker string used to detect our own object-cache.php drop-in. */
         const FASTPIXEL_OC_MARKER = 'FastPixel Object Cache';
+        /** @var string Regex that locates the WP_CACHE define() line in wp-config.php. */
         protected $match_regexp = '/(\s*?)define\(\s*?[\'|"]' . self::FASTPIXEL_CACHE_VAR_NAME . '[\'|"]\s*?,\s*?(true|false)[^\)]*?\)\s*?;/im';
+        /** @var string Absolute cache directory (typically wp-content/cache/fastpixel-website-accelerator/fastpixel-website-accelerator). */
         protected $cache_dir;
 
+        /**
+         * Locates wp-config.php, reads WP_CACHE, initializes template + drop-in paths,
+         * ensures the cache directory tree exists, and hooks siteurl/home update
+         * detection so the advanced-cache.php drop-in is regenerated on URL changes.
+         *
+         * @throws \Exception When wp-config.php cannot be found in the usual locations.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -111,7 +149,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             $this->update_ac_file();
         }
 
-        public static function get_instance() 
+        /**
+         * @return self
+         */
+        public static function get_instance()
         {
             if (empty(self::$instance)) {
                 self::$instance = new FASTPIXEL_Functions();
@@ -119,20 +160,31 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return self::$instance;
         }
 
-        public function get_cache_dir() 
+        /** @return string Absolute FastPixel cache directory. */
+        public function get_cache_dir()
         {
             return $this->cache_dir;
         }
 
+        /** @return string Absolute path to the wp-config.php the plugin will edit. */
         public function get_wp_config_path() {
             return $this->wp_config_path;
         }
 
+        /** @return string Regex used to detect the WP_CACHE define() in wp-config.php. */
         public function get_match_regexp()
         {
             return $this->match_regexp;
         }
 
+        /**
+         * Resolves an option value with graceful fallback: prefers get_option()/get_site_option()
+         * when available, otherwise reads the value from FASTPIXEL_Config_Model.
+         *
+         * @param string $option_name
+         * @param mixed  $default     Returned when the option is unset in both stores.
+         * @return mixed
+         */
         protected function get_cached_option_value($option_name, $default = false)
         {
             $is_multisite = function_exists('is_multisite') && is_multisite();
@@ -149,6 +201,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $default;
         }
 
+        /**
+         * Enforces the wire format for vary-cache keys: 64 lowercased hex characters.
+         *
+         * @param mixed $vary_key Candidate value (any scalar).
+         * @return string Normalized lowercase hex string, or '' when invalid.
+         */
         public function validate_vary_key($vary_key): string
         {
             if (!is_scalar($vary_key)) {
@@ -164,6 +222,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return '';
         }
 
+        /**
+         * @param mixed $vary_key
+         * @return string Directory name like "_vary_<key>", or '' when the key is invalid.
+         */
         public function get_vary_cache_directory_name($vary_key): string
         {
             $vary_key = $this->validate_vary_key($vary_key);
@@ -173,12 +235,76 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return '_vary_' . $vary_key;
         }
 
-        public function get_cache_relative_path($url, $vary_key = ''): string
+        /**
+         * Reverse of get_vary_cache_directory_name().
+         *
+         * @param mixed $entry Directory name (must be a string starting with "_vary_").
+         * @return string Extracted key when the entry is a well-formed vary directory, otherwise ''.
+         */
+        //reverse of get_vary_cache_directory_name(), '' when the entry is not a vary directory
+        public function get_vary_key_from_directory_name($entry): string
+        {
+            if (!is_string($entry) || strpos($entry, '_vary_') !== 0) {
+                return '';
+            }
+            return $this->validate_vary_key(substr($entry, strlen('_vary_')));
+        }
+
+        /** @return bool True when the fastpixel_mobile_cache option is enabled. */
+        public function has_mobile_cache_configuration(): bool
+        {
+            return (bool) $this->get_cached_option_value('fastpixel_mobile_cache', false);
+        }
+
+        /**
+         * Sniffs $_SERVER for the well-known mobile indicators (Sec-CH-UA-Mobile first,
+         * then User-Agent needles). Runs early from advanced-cache.php so it deliberately
+         * reads $_SERVER raw to keep the serve and enqueue paths in agreement.
+         *
+         * @return bool True when mobile-cache is enabled AND the request looks mobile.
+         */
+        public function is_mobile_request(): bool
+        {
+            if (!$this->has_mobile_cache_configuration()) {
+                return false;
+            }
+            //read raw, sanitize_text_field is not available yet on the serve path and would make the
+            //two paths disagree. we only strpos against fixed needles and return a bool
+            if (isset($_SERVER['HTTP_SEC_CH_UA_MOBILE'])) {
+                return '?1' === (string) $_SERVER['HTTP_SEC_CH_UA_MOBILE']; //phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+            }
+            if (empty($_SERVER['HTTP_USER_AGENT'])) {
+                return false;
+            }
+            $user_agent = (string) $_SERVER['HTTP_USER_AGENT']; //phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+            foreach (['Mobile', 'Android', 'Silk/', 'Kindle', 'BlackBerry', 'Opera Mini', 'Opera Mobi'] as $needle) {
+                if (strpos($user_agent, $needle) !== false) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Builds the on-disk relative path for a cache entry.
+         *
+         * Layout: <url-path>/_mobile/_vary_<key> (device dir always precedes vary dir).
+         *
+         * @param string|FASTPIXEL_Url $url       URL to key (strings are wrapped in FASTPIXEL_Url).
+         * @param string               $vary_key  Optional validated vary key.
+         * @param bool                 $is_mobile Include the _mobile segment.
+         * @return string Relative path, trimmed of separators, ready to append to cache_dir.
+         */
+        //path is <url-path>/_mobile/_vary_<key>, device before vary key
+        public function get_cache_relative_path($url, $vary_key = '', $is_mobile = false): string
         {
             if (!is_a($url, 'FASTPIXEL\FASTPIXEL_Url')) {
                 $url = new FASTPIXEL_Url($url);
             }
             $path = rtrim($url->get_url_path(), DIRECTORY_SEPARATOR);
+            if ($is_mobile) {
+                $path .= DIRECTORY_SEPARATOR . '_mobile';
+            }
             $vary_dir = $this->get_vary_cache_directory_name($vary_key);
             if ($vary_dir !== '') {
                 $path .= DIRECTORY_SEPARATOR . $vary_dir;
@@ -186,6 +312,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return trim($path, DIRECTORY_SEPARATOR);
         }
 
+        /**
+         * @return bool True when fastpixel_vary_cache is enabled AND at least one cookie name
+         *              is configured under fastpixel_vary_cache_cookies.
+         */
         public function has_vary_cache_configuration(): bool
         {
             $vary_cache_enabled = (bool) $this->get_cached_option_value('fastpixel_vary_cache', false);
@@ -201,6 +331,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
+        /**
+         * Parses the fastpixel_vary_cache_cookies textarea into a sorted, de-duplicated list
+         * of cookie names. Returns [] when vary cache is not configured.
+         *
+         * @return string[]
+         */
         public function get_configured_vary_cache_cookie_names(): array
         {
             if (!$this->has_vary_cache_configuration()) {
@@ -226,6 +362,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return array_values($cookie_names);
         }
 
+        /**
+         * Reads the request's $_COOKIE values for every configured vary cookie name.
+         *
+         * @param bool $include_missing When true, missing/blank cookies are added as null so the
+         *                              vary key hash reflects "cookie absent" instead of "cookie
+         *                              value = ''".
+         * @return array<string,string|null> Sorted map of cookie name → value (or null).
+         */
         public function get_current_vary_cache_cookies(bool $include_missing = false): array
         {
             $cookie_names = $this->get_configured_vary_cache_cookie_names();
@@ -260,6 +404,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $cookies;
         }
 
+        /**
+         * @return array<string,null> Sorted map of every configured vary cookie name → null.
+         *                            Used as a template payload where the values are unknown.
+         */
         public function get_empty_vary_cache_cookies(): array
         {
             $cookies = [];
@@ -270,6 +418,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $cookies;
         }
 
+        /**
+         * Computes a stable sha256 hash of the JSON-encoded cookie map. Always returns
+         * 64 hex characters (empty input hashes to a well-known value).
+         *
+         * @param array $cookies Cookie name → value map (order-independent).
+         * @return string 64-character lowercase hex sha256 digest.
+         */
         public function build_vary_cache_key(array $cookies): string
         {
             ksort($cookies);
@@ -281,6 +436,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return hash('sha256', is_string($encoded) ? $encoded : '');
         }
 
+        /**
+         * @return string sha256 vary key for the current request's cookies, or '' when vary
+         *                cache is not configured.
+         */
         public function get_current_vary_cache_key(): string
         {
             if (!$this->has_vary_cache_configuration()) {
@@ -289,13 +448,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $this->build_vary_cache_key($this->get_current_vary_cache_cookies(true));
         }
 
-        public function get_vary_cache_variants($url): array
+        /**
+         * Enumerates every _vary_<key> directory that already has a cached copy for $url.
+         *
+         * @param string|FASTPIXEL_Url $url
+         * @param bool                 $is_mobile Scope to mobile variants only.
+         * @return array<int,array{key:string,cookies:array,html_created_time:mixed,need_cache:mixed}>
+         */
+        public function get_vary_cache_variants($url, $is_mobile = false): array
         {
             if (empty($url)) {
                 return [];
             }
 
-            $base_relative_path = $this->get_cache_relative_path($url);
+            $base_relative_path = $this->get_cache_relative_path($url, '', $is_mobile);
             $base_path = $this->get_cache_dir();
             if ($base_relative_path !== '') {
                 $base_path .= DIRECTORY_SEPARATOR . rtrim($base_relative_path, DIRECTORY_SEPARATOR);
@@ -312,12 +478,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
 
             $variants = [];
             foreach ($entries as $entry) {
-                if (!preg_match('/^_vary_([a-f0-9]{64})$/', $entry, $matches)) {
+                $vary_key = $this->get_vary_key_from_directory_name($entry);
+                if ($vary_key === '') {
                     continue;
                 }
 
-                $vary_key = $matches[1];
-                $status = $this->check_post_cache_status($url, $vary_key);
+                $status = $this->check_post_cache_status($url, $vary_key, $is_mobile);
                 if (empty($status['have_cache'])) {
                     continue;
                 }
@@ -343,6 +509,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $variants;
         }
 
+        /**
+         * Scans response headers for X-FastPixel-Vary-Key. Accepts three shapes: map keyed
+         * by name, list of {name,value} pairs, or a raw "Header: value" string.
+         *
+         * @param mixed $headers Header collection from the optimizer callback.
+         * @return string Extracted validated key or '' when not found.
+         */
         protected function get_vary_key_from_headers($headers): string
         {
             if (!is_array($headers)) {
@@ -367,7 +540,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return '';
         }
 
-        public function extract_vary_key_from_response(array $parameters): string
+        /**
+         * Extracts the vary-cache key that identifies the variant this optimizer callback
+         * belongs to. Attempts, in order: top-level varyKey/vary_key/VaryKey fields,
+         * settings.VaryCache.{varyKey,key}, X-FastPixel-Vary-Key header, echoed body JSON,
+         * then infer_vary_key_from_pending_request().
+         *
+         * @param array $parameters Optimizer callback body.
+         * @param bool  $is_mobile  Used only by the pending-request fallback lookup.
+         * @return string Validated vary key or '' when unresolvable.
+         */
+        public function extract_vary_key_from_response(array $parameters, $is_mobile = false): string
         {
             $candidates = [
                 $parameters['varyKey'] ?? null,
@@ -414,7 +597,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             //pending variant we recorded for this URL at enqueue time so the postback still lands in
             //the correct _vary_ directory instead of being dropped by the save gate
             if (!empty($parameters['url'])) {
-                $pending_vary_key = $this->infer_vary_key_from_pending_request($parameters['url']);
+                $pending_vary_key = $this->infer_vary_key_from_pending_request($parameters['url'], $is_mobile);
                 if ($pending_vary_key !== '') {
                     return $pending_vary_key;
                 }
@@ -424,11 +607,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
         }
 
         /**
-         * Absolute cache directory for a URL (optionally for a specific vary variant).
+         * Absolute cache directory for a URL (optionally for a specific device/vary variant).
          */
-        public function get_cache_path($url, $vary_key = ''): string
+        public function get_cache_path($url, $vary_key = '', $is_mobile = false): string
         {
-            $relative_path = $this->get_cache_relative_path($url, $vary_key);
+            $relative_path = $this->get_cache_relative_path($url, $vary_key, $is_mobile);
             if ($relative_path === '') {
                 return $this->get_cache_dir();
             }
@@ -439,8 +622,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
          * When the service omits the varyKey from the postback, recover it from the single pending
          * variant recorded at enqueue time. Returns '' when vary cache is off or it cannot be resolved
          * unambiguously (0 or >1 pending variants).
+         *
+         * @param string|FASTPIXEL_Url $url
+         * @param bool                 $is_mobile Restrict lookup to mobile variants.
+         * @return string
          */
-        public function infer_vary_key_from_pending_request($url): string
+        public function infer_vary_key_from_pending_request($url, $is_mobile = false): string
         {
             if (!$this->has_vary_cache_configuration()) {
                 return '';
@@ -448,13 +635,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             if (!is_a($url, 'FASTPIXEL\FASTPIXEL_Url')) {
                 $url = new FASTPIXEL_Url($url);
             }
-            return $this->get_pending_vary_key_from_cache_path($this->get_cache_path($url));
+            return $this->get_pending_vary_key_from_cache_path($this->get_cache_path($url, '', $is_mobile));
         }
 
         /**
          * Scans a URL's base cache path for _vary_ variants that were requested (enqueued) but not yet
          * fulfilled (no index.html/error.json newer than cache_request_time). Returns the key only when
          * exactly one such pending variant exists, otherwise '' to avoid guessing the wrong variant.
+         *
+         * @param string $base_path Absolute directory to scan.
+         * @return string
          */
         protected function get_pending_vary_key_from_cache_path($base_path): string
         {
@@ -469,11 +659,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
 
             $pending_candidates = [];
             foreach ($entries as $entry) {
-                if (!is_string($entry) || strpos($entry, '_vary_') !== 0) {
-                    continue;
-                }
-
-                $vary_key = $this->validate_vary_key(substr($entry, strlen('_vary_')));
+                $vary_key = $this->get_vary_key_from_directory_name($entry);
                 if ($vary_key === '') {
                     continue;
                 }
@@ -517,12 +703,26 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return (string) array_key_first($pending_candidates);
         }
 
+        /**
+         * Recursively deletes the cached artifacts (index.html, index_local.html, headers.json,
+         * style.css, meta) for $path and all its param/_mobile/_vary_ subdirectories, then
+         * removes now-empty directories. Uses raw PHP filesystem functions because this can
+         * be invoked from advanced-cache.php before WordPress is loaded.
+         *
+         * @param string $path  Relative path under the cache directory (host/path/... style).
+         * @param int    $depth Recursion depth; capped at 3 (param dir → _mobile → _vary_).
+         * @return bool True when the path was found and processed, false otherwise.
+         */
         /*
          * this function uses default php functions(unlink, rmdir, fopen, fclose, file_get_contents, file_put_contents etc...)
          * because this function is used early in advanced-cache.php and native WP functions(WP_Filesystem) are not available
          */
-        public function delete_cached_files($path)
+        public function delete_cached_files($path, $depth = 0)
         {
+            //deepest nesting we create is param dir, then _mobile, then _vary_
+            if ($depth > 3) {
+                return false;
+            }
             //checking if path is a dir and it exists, return if not
             $unlink_path = $this->get_cache_dir() . DIRECTORY_SEPARATOR . rtrim($path, DIRECTORY_SEPARATOR);
             if (!file_exists($unlink_path) || 
@@ -547,20 +747,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             if (is_dir($unlink_path)) {
                 $objects = scandir($unlink_path);
                 foreach ($objects as $object) {
-                    //if param directory is found
+                    //if param directory is found, recursing because _mobile holds _vary_ dirs
                     if (is_dir($unlink_path . DIRECTORY_SEPARATOR . $object) && preg_match('/^_/', $object)) {
-                        //deleting files from directory
-                        foreach($files as $file) {
-                            if(file_exists($unlink_path . DIRECTORY_SEPARATOR . $object . DIRECTORY_SEPARATOR . $file)) {
-                                // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- none available before WordPress is loaded.
-                                @unlink($unlink_path . DIRECTORY_SEPARATOR . $object . DIRECTORY_SEPARATOR . $file); //phpcs:ignore
-                            }
-                        }
-                        //removing directories
-                        if($this->dir_is_empty($unlink_path . DIRECTORY_SEPARATOR . $object)) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- none available before WordPress is loaded.
-                            @rmdir($unlink_path . DIRECTORY_SEPARATOR . $object); //phpcs:ignore
-                        }
+                        $this->delete_cached_files(rtrim($path, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $object, $depth + 1);
                     }
                 }
             }
@@ -572,8 +761,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
-        /* 
-         * this function uses default php functions(unlink, rmdir, fopen, fclose, opendir, closedir, readdir etc...) 
+        /**
+         * @param string $dir Directory to inspect.
+         * @return bool True when the directory exists and contains only '.'/'..'. False when it
+         *              is missing or has at least one real entry.
+         */
+        /*
+         * this function uses default php functions(unlink, rmdir, fopen, fclose, opendir, closedir, readdir etc...)
          * because they are used early in advanced-cache.php and native WP functions are not available
          */
         public function dir_is_empty($dir)
@@ -582,6 +776,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 return false;
             }
             $handle = opendir($dir);
+            if ($handle === false) {
+                return false;
+            }
             while (false !== ($entry = readdir($handle))) {
                 if ($entry != "." && $entry != "..") {
                     closedir($handle);
@@ -592,11 +789,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
-        /* 
-         * this function uses default php functions(unlink, rmdir, fopen, fclose, file_get_contents, file_put_contents etc...) 
+        /**
+         * Returns a status snapshot for a cached URL: presence of cached / local files, needs
+         * cache rebuild, global vs local invalidation times, last request/access times, and
+         * any recorded error. Used from advanced-cache.php so all filesystem calls are raw.
+         *
+         * When the vary-cache feature is on but $vary_key is empty, the base directory files
+         * are intentionally ignored and the aggregate status of the _vary_ children is
+         * consulted via get_vary_cache_aggregate_status().
+         *
+         * @param string $post_url  URL under inspection.
+         * @param string $vary_key  Optional vary key, validated internally.
+         * @param bool   $is_mobile Look at the mobile variant.
+         * @return array|false Associative status array, or false when $post_url is empty.
+         */
+        /*
+         * this function uses default php functions(unlink, rmdir, fopen, fclose, file_get_contents, file_put_contents etc...)
          * because this function is used early in advanced-cache.php and native WP functions(WP_Filesystem) are not available
          */
-        public function check_post_cache_status($post_url, $vary_key = '')
+        public function check_post_cache_status($post_url, $vary_key = '', $is_mobile = false)
         {
             if (empty($post_url)) {
                 return false;
@@ -604,7 +815,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 $url = new FASTPIXEL_Url($post_url);
             }
             $normalized_vary_key = $this->validate_vary_key($vary_key);
-            $resolved_relative_path = $this->get_cache_relative_path($url, $normalized_vary_key);
+            $resolved_relative_path = $this->get_cache_relative_path($url, $normalized_vary_key, $is_mobile);
             $resolved_path = $this->get_cache_dir();
             if ($resolved_relative_path !== '') {
                 $resolved_path .= DIRECTORY_SEPARATOR . rtrim($resolved_relative_path, DIRECTORY_SEPARATOR);
@@ -702,7 +913,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 }
             }
             if ($normalized_vary_key === '' && !$data['have_cache']) {
-                $vary_cache_status = $this->get_vary_cache_aggregate_status($url);
+                $vary_cache_status = $this->get_vary_cache_aggregate_status($url, $is_mobile);
                 if (!empty($vary_cache_status['have_cache'])) {
                     $data = array_merge($data, $vary_cache_status);
                 }
@@ -710,9 +921,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $data;
         }
 
-        protected function get_vary_cache_aggregate_status($url): array
+        /**
+         * Aggregates per-variant statuses so the "base" query for a URL still reports something
+         * useful when vary cache is on and only the _vary_<key> directories carry files.
+         *
+         * @param string|FASTPIXEL_Url $url
+         * @param bool                 $is_mobile
+         * @return array Merged status keys (have_cache, need_cache, html_created_time, etc.).
+         */
+        protected function get_vary_cache_aggregate_status($url, $is_mobile = false): array
         {
-            $base_path = $this->get_cache_dir() . DIRECTORY_SEPARATOR . rtrim($this->get_cache_relative_path($url), DIRECTORY_SEPARATOR);
+            $base_path = $this->get_cache_dir() . DIRECTORY_SEPARATOR . rtrim($this->get_cache_relative_path($url, '', $is_mobile), DIRECTORY_SEPARATOR);
             $post_url = is_a($url, 'FASTPIXEL\FASTPIXEL_Url') ? $url->get_url() : $url;
             if (!@is_dir($base_path) || !@is_readable($base_path)) {
                 return ['have_cache' => false];
@@ -733,11 +952,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 'error_time'              => false,
             ];
             foreach ($entries as $entry) {
-                if (!preg_match('/^_vary_([a-f0-9]{64})$/', $entry, $matches)) {
+                $vary_key = $this->get_vary_key_from_directory_name($entry);
+                if ($vary_key === '') {
                     continue;
                 }
 
-                $status = $this->check_post_cache_status($post_url, $matches[1]);
+                $status = $this->check_post_cache_status($post_url, $vary_key, $is_mobile);
                 if (empty($status['have_cache'])) {
                     continue;
                 }
@@ -754,6 +974,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $aggregate;
         }
 
+        /**
+         * Reads, updates and rewrites the meta file for a cached URL variant.
+         *
+         * Concurrency-hardened: mkdir failures are tolerated when another request created the
+         * directory, and the meta write is retried after re-creating the directory if a
+         * parallel purge removed it between the mkdir check and the write.
+         *
+         * @param string     $path        Relative cache path (host/path/.../_mobile/_vary_<key>).
+         * @param bool       $invalidated When true, record time() as invalidated_time.
+         * @param bool       $requested   When true, record time() as cache_request_time.
+         * @param bool       $accessed    When true, record time() as last_access_time (throttled to
+         *                                once an hour).
+         * @param array|null $vary_cache  Optional {key,cookies} pair to persist as the authoritative
+         *                                (request-sourced) vary cache metadata.
+         * @return false|void False on unrecoverable I/O failure or empty $path; otherwise void.
+         */
         /*
          * this function uses default php functions(unlink, rmdir, fopen, fclose, file_get_contents, file_put_contents etc...)
          * because this function is used early in advanced-cache.php and native WP functions(WP_Filesystem) are not available
@@ -793,21 +1029,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             if ($accessed && (empty($meta['last_access_time']) || ((int) $meta['last_access_time'] < (time() - 3600)))) {
                 $meta['last_access_time'] = time();
             }
-            if (!file_exists($cache_dir . DIRECTORY_SEPARATOR . $path)) {
-                $dirs = explode(DIRECTORY_SEPARATOR, $path);
-                $urls_path = $cache_dir;
-                foreach ($dirs as $dir) {
-                    if (!empty($dir)) {
-                        $urls_path .= DIRECTORY_SEPARATOR . $dir;
-
-                        if (!file_exists($urls_path)) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- none available before WordPress is loaded.
-                            if (!@mkdir($urls_path)) { //phpcs:ignore
-                                // Can not create dir!
-                                return false;
-                            }
-                        }
-                    }
+            $meta_dir = $cache_dir . DIRECTORY_SEPARATOR . $path;
+            //creating the directory tree in a concurrency safe way: a parallel request may create
+            //the same directory between the check and the call, so a failed mkdir is only fatal
+            //when the directory still does not exist afterwards
+            if (!is_dir($meta_dir)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- none available before WordPress is loaded.
+                if (!@mkdir($meta_dir, 0777, true) && !is_dir($meta_dir)) { //phpcs:ignore
+                    // Can not create dir!
+                    return false;
                 }
             }
             if (function_exists('wp_json_encode')) {
@@ -815,10 +1045,90 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             } else {
                 $encoded_meta = json_encode($meta);
             }
+            //a parallel purge or cleanup may remove the directory between the check above and this
+            //write, recreating it once and retrying keeps the meta update instead of a php warning
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- none available before WordPress is loaded.
-            file_put_contents($cache_dir . DIRECTORY_SEPARATOR . $path . DIRECTORY_SEPARATOR . 'meta', $encoded_meta); //phpcs:ignore
+            if (@file_put_contents($meta_dir . DIRECTORY_SEPARATOR . 'meta', $encoded_meta) === false) { //phpcs:ignore
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- none available before WordPress is loaded.
+                @mkdir($meta_dir, 0777, true); //phpcs:ignore
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- none available before WordPress is loaded.
+                if (@file_put_contents($meta_dir . DIRECTORY_SEPARATOR . 'meta', $encoded_meta) === false) { //phpcs:ignore
+                    if ($this->debug) {
+                        FASTPIXEL_Debug::log('update_post_cache: unable to write meta file, directory is not writable or was removed', $meta_dir);
+                    }
+                    return false;
+                }
+            }
         }
 
+        /**
+         * Fan-out helper: invalidates the base cache entry AND every _mobile/_vary_ variant
+         * beneath it.
+         *
+         * @param string $path
+         * @param bool   $invalidated
+         * @param bool   $requested
+         * @param bool   $accessed
+         * @return false|void Return value from the base update_post_cache() call (or false on empty $path).
+         */
+        //update_post_cache writes one meta file, so invalidating a url needs every variant below it
+        public function update_post_cache_variants($path, $invalidated = true, $requested = false, $accessed = false)
+        {
+            if (empty($path)) {
+                return false;
+            }
+            $path = trim($path, DIRECTORY_SEPARATOR);
+            $result = $this->update_post_cache($path, $invalidated, $requested, $accessed);
+            foreach ($this->get_cache_variant_relative_paths($path) as $variant_path) {
+                $this->update_post_cache($variant_path, $invalidated, $requested, $accessed);
+            }
+            return $result;
+        }
+
+        /**
+         * Recursively lists relative paths of every _mobile / _vary_ subdirectory beneath
+         * $relative_path. Ignores param directories (those represent different URLs, not
+         * variants of the same URL).
+         *
+         * @param string $relative_path Path relative to the cache dir root.
+         * @param int    $depth         Guarded at 1 to keep the tree shallow.
+         * @return string[]
+         */
+        //other versions of the same page, param dirs are a different url so we skip them
+        protected function get_cache_variant_relative_paths($relative_path, $depth = 0): array
+        {
+            if ($depth > 1) {
+                return [];
+            }
+            $base_path = $this->get_cache_dir() . DIRECTORY_SEPARATOR . $relative_path;
+            if (!@is_dir($base_path) || !@is_readable($base_path)) {
+                return [];
+            }
+            $entries = @scandir($base_path);
+            if (!is_array($entries)) {
+                return [];
+            }
+            $paths = [];
+            foreach ($entries as $entry) {
+                if ($entry !== '_mobile' && $this->get_vary_key_from_directory_name($entry) === '') {
+                    continue;
+                }
+                if (!@is_dir($base_path . DIRECTORY_SEPARATOR . $entry)) {
+                    continue;
+                }
+                $variant_path = $relative_path . DIRECTORY_SEPARATOR . $entry;
+                $paths[] = $variant_path;
+                $paths = array_merge($paths, $this->get_cache_variant_relative_paths($variant_path, $depth + 1));
+            }
+            return $paths;
+        }
+
+        /**
+         * tiny_mce_plugins filter that removes the wpemoji TinyMCE plugin.
+         *
+         * @param array|mixed $plugins Existing TinyMCE plugins list.
+         * @return array
+         */
         public function disable_emojis_tinymce($plugins)
         {
             if (is_array($plugins)) {
@@ -828,6 +1138,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             }
         }
 
+        /**
+         * init callback that removes the WordPress emoji script/style hooks so cached pages
+         * stay slim. Also installs the disable_emojis_tinymce filter.
+         *
+         * @return void
+         */
         public function disable_emojis()
         {
 
@@ -855,6 +1171,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             add_filter('tiny_mce_plugins', [$this, 'disable_emojis_tinymce']);
         }
 
+        /**
+         * Bakes the advanced-cache.php drop-in from advanced-cache.php in the plugin dir by
+         * replacing every %%TOKEN%% (plugin dir, textdomain, logged-in cookie, REST URL,
+         * API host, debug flag, use_sk flag, cache dir) with the current values, then writes
+         * wp-content/advanced-cache.php via WP_Filesystem.
+         *
+         * Special case: WPML replaces WordPress' rest_url with language-prefixed URLs; the
+         * language-switch hooks are temporarily removed so the baked REST URL is the raw
+         * host route.
+         *
+         * @param string|false $rest_url Explicit REST URL to bake; when false the current
+         *                               language-neutral get_rest_url() is used.
+         * @return bool True when the file was written, false otherwise.
+         */
         public function update_ac_file($rest_url = false)
         {
             //initializing filesystem
@@ -905,6 +1235,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return false;
         }
 
+        /**
+         * Bakes and writes the object-cache.php drop-in.
+         *
+         * Preserves a foreign (non-FastPixel) object-cache.php by copying it to the plugin's
+         * runtime backup slot before overwriting, so it can be restored on deactivate.
+         *
+         * @param array $settings Optional overrides for the fastpixel_object_cache_* options.
+         * @return bool True on success; on failure the reason is in get_object_cache_last_error().
+         */
         public function update_oc_file(array $settings = [])
         {
             $this->object_cache_last_error = '';
@@ -953,6 +1292,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
+        /**
+         * Enables (writes) or disables (removes/restores) the object-cache drop-in based on
+         * the fastpixel_object_cache_enabled option or the settings array.
+         *
+         * @param array $settings
+         * @return bool True on success; on failure see get_object_cache_last_error().
+         */
         public function sync_object_cache_dropin(array $settings = [])
         {
             $enabled = array_key_exists('enabled', $settings)
@@ -965,6 +1311,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
 
             return $this->update_oc_file($settings);
         }
+        /**
+         * Removes the FastPixel object-cache.php drop-in, restoring the foreign backup when
+         * one exists so any prior object cache implementation resumes.
+         *
+         * @return bool True on success; on failure see get_object_cache_last_error().
+         */
         public function disable_object_cache_dropin()
         {
             $this->object_cache_last_error = '';
@@ -1003,41 +1355,53 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
+        /** @return string Absolute path to wp-content/object-cache.php. */
         public function get_oc_file_path()
         {
             return $this->oc_file;
         }
 
+        /** @return string Absolute path to the object-cache.php template inside the plugin. */
         public function get_oc_template_path()
         {
             return $this->oc_sample;
         }
 
+        /** @return string Absolute path to the foreign object-cache.php backup slot. */
         public function get_oc_backup_path()
         {
             return $this->oc_backup;
         }
 
+        /** @return string Most recent object-cache error message, '' when the last op succeeded. */
         public function get_object_cache_last_error()
         {
             return (string) $this->object_cache_last_error;
         }
 
-        public function get_ac_file_path() 
+        /** @return string Absolute path to wp-content/advanced-cache.php. */
+        public function get_ac_file_path()
         {
             return $this->ac_file;
         }
 
+        /** @return string Absolute path to wp-config.php. Duplicate of get_wp_config_path(). */
         public function get_config_path()
         {
             return $this->wp_config_path;
         }
 
-        public function get_wp_cache_status() 
+        /** @return bool The value of the WP_CACHE constant read at construction. */
+        public function get_wp_cache_status()
         {
             return $this->wp_cache_status;
         }
 
+        /**
+         * Lazily boots WP_Filesystem so subsequent calls can use $wp_filesystem.
+         *
+         * @return bool True when $wp_filesystem is available.
+         */
         protected function init_wp_filesystem()
         {
             global $wp_filesystem;
@@ -1048,6 +1412,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return !empty($wp_filesystem);
         }
 
+        /**
+         * Ensures the plugin's runtime/ backup directory exists so a foreign object-cache.php
+         * can be backed up before we overwrite it.
+         *
+         * @return bool True when the directory exists after the call.
+         */
         protected function ensure_oc_backup_directory_exists()
         {
             global $wp_filesystem;
@@ -1058,6 +1428,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return (bool) $wp_filesystem->mkdir($backup_dir);
         }
 
+        /**
+         * @param mixed $content Full file contents.
+         * @return bool True when the contents contain FASTPIXEL_OC_MARKER (i.e. it's our drop-in).
+         */
         protected function is_fastpixel_object_cache_content($content)
         {
             if (!is_string($content) || $content === '') {
@@ -1066,6 +1440,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return strpos($content, self::FASTPIXEL_OC_MARKER) !== false;
         }
 
+        /**
+         * Expands every %%FASTPIXEL_OC_*%% token in the object-cache template. Two-pass:
+         * quoted tokens (port/dbid/persistent/ttl/etc.) are replaced with raw PHP literals,
+         * then string tokens (method/host/username/password/key_salt) are quote-escaped.
+         *
+         * @param string $template Raw template contents from get_oc_template_path().
+         * @param array  $settings Normalized settings coming out of normalize_object_cache_dropin_settings().
+         * @return string Fully baked drop-in source ready to write to wp-content/object-cache.php.
+         */
         protected function render_object_cache_dropin_template($template, array $settings)
         {
             $global_groups = $this->normalize_object_cache_group_list($settings['global_groups'] ?? []);
@@ -1078,7 +1461,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 "'%%FASTPIXEL_OC_TTL%%'" => (string) (int) $settings['default_ttl'],
                 "'%%FASTPIXEL_OC_CACHE_WP_ADMIN%%'" => $settings['cache_wp_admin'] ? 'true' : 'false',
                 "'%%FASTPIXEL_OC_STORE_TRANSIENTS%%'" => $settings['store_transients'] ? 'true' : 'false',
-                "'%%FASTPIXEL_OC_SAFE_MODE%%'" => $settings['safe_mode'] ? 'true' : 'false',
                 "'%%FASTPIXEL_OC_GLOBAL_GROUPS%%'" => var_export($global_groups, true),
                 "'%%FASTPIXEL_OC_NON_PERSISTENT_GROUPS%%'" => var_export($non_persistent_groups, true),
             ];
@@ -1096,6 +1478,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return str_replace(array_keys($replacements), array_values($replacements), $template);
         }
 
+        /**
+         * Resolves the fastpixel_object_cache_* options / passed overrides into a fully
+         * validated, type-cast settings array ready for render_object_cache_dropin_template().
+         *
+         * Applies port/host defaults (redis 6379, memcached 11211, unix socket → port 0) and
+         * derives a per-site WP_CACHE_KEY_SALT when the site does not provide one.
+         *
+         * @param array $settings Optional overrides for the fastpixel_object_cache_* options.
+         * @return array Normalized settings.
+         */
         protected function normalize_object_cache_dropin_settings(array $settings = [])
         {
             $raw = [
@@ -1113,7 +1505,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                         : $this->get_option('fastpixel_object_cache_default_lifetime', 360)),
                 'cache_wp_admin' => array_key_exists('cache_wp_admin', $settings) ? $settings['cache_wp_admin'] : $this->get_option('fastpixel_object_cache_cache_wp_admin', true),
                 'store_transients' => array_key_exists('store_transients', $settings) ? $settings['store_transients'] : $this->get_option('fastpixel_object_cache_store_transients', true),
-                'safe_mode' => false,
                 'global_groups' => array_key_exists('global_groups', $settings) ? $settings['global_groups'] : $this->get_option('fastpixel_object_cache_global_groups', $this->get_default_object_cache_global_groups()),
                 'non_persistent_groups' => array_key_exists('non_persistent_groups', $settings)
                     ? $settings['non_persistent_groups']
@@ -1134,7 +1525,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             $normalized['default_ttl'] = max(0, $this->normalize_object_cache_int($raw['default_ttl'], 360));
             $normalized['cache_wp_admin'] = $this->normalize_object_cache_bool($raw['cache_wp_admin'], true);
             $normalized['store_transients'] = $this->normalize_object_cache_bool($raw['store_transients'], true);
-            $normalized['safe_mode'] = false;
             $normalized['global_groups'] = $this->normalize_object_cache_group_list($raw['global_groups']);
             $normalized['non_persistent_groups'] = $this->normalize_object_cache_group_list($raw['non_persistent_groups']);
 	    // generate generate key_salt is mandatory. Redis uses a guard for flushing db without keysalt.
@@ -1156,6 +1546,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $normalized;
         }
 
+        /**
+         * Normalizes an object-cache method name to one of 'redis'/'memcached'/'disabled'.
+         * "memcache" is aliased to "memcached"; unknown values default to redis.
+         *
+         * @param mixed $method
+         * @return string
+         */
         protected function normalize_object_cache_method($method)
         {
             $method = strtolower($this->normalize_object_cache_string($method, 'redis'));
@@ -1171,6 +1568,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $method;
         }
 
+        /**
+         * @return string[] Default WordPress cache groups treated as global (shared across
+         *                  network sites) when the site has not supplied its own list.
+         */
         protected function get_default_object_cache_global_groups()
         {
             return [
@@ -1193,6 +1594,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             ];
         }
 
+        /**
+         * @return string[] Default cache groups that should never be persisted to Redis/Memcached
+         *                  (comments, counts, plugins, wc_session_id) — chatty and volatile.
+         */
         protected function get_default_object_cache_non_persistent_groups()
         {
             return [
@@ -1203,6 +1608,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             ];
         }
 
+        /**
+         * Normalizes any accepted shape (array, comma/newline string, JSON, PHP array()
+         * literal) into a deduplicated, sanitized string[] of group names.
+         *
+         * @param mixed $value
+         * @return string[]
+         */
         protected function normalize_object_cache_group_list($value)
         {
             if (is_string($value)) {
@@ -1215,6 +1627,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return array_values(array_unique($list));
         }
 
+        /**
+         * Parses a group-list string. Recognizes JSON arrays ([...]), var_export()-style
+         * PHP arrays (array(...)), and plain comma/newline-separated lists.
+         *
+         * @param mixed $value
+         * @return array
+         */
         protected function parse_object_cache_group_string($value)
         {
             $value = trim((string) $value);
@@ -1239,6 +1658,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return preg_split("/[\r\n,]+/", $value);
         }
 
+        /**
+         * Sanitizes a single cache group name: colons are replaced with dashes and every
+         * non [A-Za-z0-9_-] character is stripped.
+         *
+         * @param mixed $value
+         * @return string
+         */
         protected function sanitize_object_cache_group_name($value)
         {
             if (!is_scalar($value)) {
@@ -1250,6 +1676,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return is_string($sanitized) ? $sanitized : '';
         }
 
+        /**
+         * Coerces mixed truthy/falsy values into a strict bool. String forms
+         * '1'/'true'/'yes'/'on' (case-insensitive) count as true, everything else falls back.
+         *
+         * @param mixed $value
+         * @param bool  $default
+         * @return bool
+         */
         protected function normalize_object_cache_bool($value, $default = false)
         {
             if (is_bool($value)) {
@@ -1264,6 +1698,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return (bool) $default;
         }
 
+        /**
+         * @param mixed  $value
+         * @param string $default
+         * @return string Trimmed string, or the default when $value is non-scalar.
+         */
         protected function normalize_object_cache_string($value, $default = '')
         {
             if (!is_scalar($value)) {
@@ -1272,6 +1711,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return trim((string) $value);
         }
 
+        /**
+         * @param mixed $value
+         * @param int   $default
+         * @return int Integer coerced from $value, or the default when non-numeric/empty/null.
+         */
         protected function normalize_object_cache_int($value, $default = 0)
         {
             if ($value === '' || $value === null) {
@@ -1288,6 +1732,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
 
 		We do not use a constant key such as 'fastpixel' to avoid collisions in the same Redis DB
 		* */
+        /**
+         * Derives a per-site key salt from network_home_url()/home_url()/ABSPATH so multiple
+         * FastPixel installs sharing a Redis DB never collide.
+         *
+         * @return string 'fastpixel-<12-hex-chars>'.
+         */
         protected function build_default_object_cache_key_salt()
         {
             $seed = '';
@@ -1305,6 +1755,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return 'fastpixel-' . substr(sha1($seed), 0, 12);
         }
 
+        /**
+         * Flips (or inserts) the WP_CACHE define() in wp-config.php.
+         *
+         * When WP_CACHE already exists, its value is replaced when it disagrees with $var_value.
+         * When missing, a new define() is inserted immediately before the require_once for
+         * wp-settings.php. Writes are skipped when the file is not writable.
+         *
+         * @param bool $var_value True to enable WP_CACHE, false to disable/remove.
+         * @return bool True when the file was rewritten, false otherwise (already correct or
+         *              not writable).
+         */
         public function update_config_file(bool $var_value)
         {
             if (empty($this->wp_config_path)) {
@@ -1345,7 +1806,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return false;
         }
 
-        public function check_path($url, $vary_key = '') {
+        /**
+         * Ensures the full cache directory chain for $url exists on disk (creating each
+         * segment via WP_Filesystem when missing) and returns the leaf path.
+         *
+         * @param string|FASTPIXEL_Url $url
+         * @param string               $vary_key
+         * @param bool                 $is_mobile
+         * @return string|false Absolute path to the leaf directory, false on failure.
+         */
+        public function check_path($url, $vary_key = '', $is_mobile = false) {
             //initializing filesystem
             global $wp_filesystem;
             if (empty($wp_filesystem) && file_exists(ABSPATH . '/wp-admin/includes/file.php')) {
@@ -1370,7 +1840,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             if (!is_a($url, 'FASTPIXEL\FASTPIXEL_Url')) {
                 $url = new FASTPIXEL_Url($url);
             }
-            $dirs = explode(DIRECTORY_SEPARATOR, $this->get_cache_relative_path($url, $vary_key));
+            $dirs = explode(DIRECTORY_SEPARATOR, $this->get_cache_relative_path($url, $vary_key, $is_mobile));
             $path = $cache_dir;
             foreach ($dirs as $dir) {
                 if (!empty($dir)) {
@@ -1385,14 +1855,26 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             }
             return $path;
         }
-        public function error_file($url, $action = 'add', $data = [], $vary_key = '') {
+        /**
+         * Writes or deletes the error.json file that records the last optimizer error for
+         * a URL/variant.
+         *
+         * @param string|FASTPIXEL_Url $url
+         * @param string               $action    'add' to write $data, 'delete' to remove.
+         * @param array                $data      Payload for 'add'.
+         * @param string               $vary_key  Optional variant key.
+         * @param bool                 $is_mobile
+         * @return bool True on success (also when the file was already absent for 'delete'),
+         *              false when the destination path cannot be resolved.
+         */
+        public function error_file($url, $action = 'add', $data = [], $vary_key = '', $is_mobile = false) {
             //initializing filesystem
             global $wp_filesystem;
             if (empty($wp_filesystem) && file_exists(ABSPATH . '/wp-admin/includes/file.php')) {
                 require_once ABSPATH . '/wp-admin/includes/file.php';
                 WP_Filesystem();
             }
-            $path = $this->check_path($url, $vary_key);
+            $path = $this->check_path($url, $vary_key, $is_mobile);
             if (!$path) {
                 return false;
             }
@@ -1410,6 +1892,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
+        /**
+         * Writes $content to a temp file, verifies the on-disk size matches the expected
+         * byte count (retrying via clearstatcache to survive filesystem stat lag), optionally
+         * sets the mtime, then rename()s it into place. Guarantees readers never see a
+         * partially written cache file.
+         *
+         * @param string   $target_path         Final destination path.
+         * @param string   $content             File contents.
+         * @param int|null $modified_time       Optional mtime to touch on the temp file.
+         * @param int      $max_size_checks     Number of stat retries before giving up.
+         * @param int      $size_check_sleep_us Microseconds to sleep between stat retries.
+         * @return bool True when the swap completed and the file is visible at $target_path.
+         */
         public function atomic_write_file($target_path, $content, $modified_time = null, $max_size_checks = 5, $size_check_sleep_us = 20000)
         {
             if (!is_string($target_path) || $target_path === '') {
@@ -1458,6 +1953,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return true;
         }
 
+        /**
+         * Reads a WordPress option, transparently routing to site options on multisite.
+         * Returns false when the appropriate get_option/get_site_option function is not
+         * available (i.e. WP not loaded yet).
+         *
+         * @param string $option_name
+         * @param mixed  $default
+         * @return mixed
+         */
         public function get_option($option_name, $default = false)
         {
             if (is_multisite()) {
@@ -1473,6 +1977,26 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 return false;
             }
         }
+        /**
+         * Pushes the current fastpixel_exclusions option into the config model and writes
+         * config.json so advanced-cache.php sees the fresh list before WP is loaded.
+         *
+         * @return void
+         */
+        public function sync_exclusions_to_config()
+        {
+            $config = FASTPIXEL_Config_Model::get_instance();
+            $config->set_option('fastpixel_exclusions', sanitize_text_field($this->get_option('fastpixel_exclusions')));
+            $config->save_file();
+        }
+        /**
+         * Writes a WordPress option, routing to update_site_option on multisite.
+         *
+         * @param string    $option_name
+         * @param mixed     $option_value
+         * @param bool|null $autoload     Passed through to update_option (non-multisite only).
+         * @return bool
+         */
         public function update_option($option_name, $option_value, $autoload = null)
         {
             if (is_multisite()) {
@@ -1488,6 +2012,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 return false;
             }
         }
+        /**
+         * Deletes a WordPress option, routing to delete_site_option on multisite.
+         *
+         * @param string $option_name
+         * @return bool
+         */
         public function delete_option($option_name)
         {
             if (is_multisite()) {
@@ -1504,6 +2034,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             }
         }
 
+        /**
+         * Cheap sniff test: is the buffer a complete HTML document worth caching?
+         *
+         * @param string $buffer
+         * @return bool True when the buffer contains a closing </html> or </body> tag.
+         */
         public function valid_html($buffer)
         {
             if (empty($buffer)) {
@@ -1515,6 +2051,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return false;
         }
 
+        /**
+         * Passthrough wrapper for esc_url() that returns the URL unchanged when WordPress
+         * is not yet loaded.
+         *
+         * @param string $url
+         * @return string
+         */
         public function esc_url($url) {
             if (function_exists('esc_url')) {
                 return esc_url($url);
@@ -1522,6 +2065,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $url;
         }
 
+        /**
+         * Passthrough wrapper for sanitize_text_field() that returns the raw value when
+         * WordPress is not yet loaded.
+         *
+         * @param string $field
+         * @return string
+         */
         public function sanitize_text_field($field) {
             if (function_exists('sanitize_text_field')) {
                 return sanitize_text_field($field);
@@ -1529,6 +2079,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             return $field;
         }
 
+        /**
+         * Login detection that works before WordPress is loaded (advanced-cache.php path):
+         * checks the FASTPIXEL_LOGGED_IN_COOKIE / LOGGED_IN_COOKIE cookies, then any
+         * cookie starting with wordpress_logged_in_.
+         *
+         * @return bool
+         */
         public function user_is_logged_in()
         {
             if (function_exists('is_user_logged_in')) {
@@ -1547,6 +2104,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 }
             }
             return $logged;
+        }
+
+        /**
+         * Adds UTM tracking parameters to a link pointing to the FastPixel website.
+         *
+         * @param string $url      Target url, it can already have a query string and/or a fragment.
+         * @param string $campaign utm_campaign value, naming the place inside the plugin where the link is displayed.
+         * @return string
+         */
+        public static function utm_link($url, $campaign)
+        {
+            return add_query_arg([
+                'utm_source'   => 'plugin',
+                'utm_medium'   => 'fastpixel',
+                'utm_campaign' => $campaign,
+            ], $url);
         }
     }
 

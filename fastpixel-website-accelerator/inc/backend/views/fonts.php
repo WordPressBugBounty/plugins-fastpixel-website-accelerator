@@ -1,4 +1,22 @@
 <?php
+/**
+ * Fonts tab view (settings page fragment).
+ *
+ * Rendered by FASTPIXEL_Tab_Fonts (inc/backend/controllers/tabs/fonts.php)
+ * via FASTPIXEL_UI_Tab::show_view(); $this is the tab controller instance.
+ *
+ * Renders the standard Settings API scaffolding for the font
+ * optimisation tab: notices, nonce/option hidden fields, the sections
+ * registered under FASTPIXEL_TEXTDOMAIN . '-fonts' and the shared
+ * FastPixel save-button markup.
+ *
+ * Expected in scope:
+ *   $this               - FASTPIXEL_Tab_Fonts instance.
+ *   $this->be_functions - FASTPIXEL_Backend_Functions helper for
+ *                         print_save_button().
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit; 

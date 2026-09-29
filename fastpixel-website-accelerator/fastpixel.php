@@ -4,13 +4,15 @@
  * Plugin URI:  https://fastpixel.io
  * Description: Faster WordPress Made Easy – Solve all your website speed problems effortlessly with just a few clicks.
  * Author:      ShortPixel
- * Version:     1.9.0
+ * Version:     2.0.0
  * Text Domain: fastpixel-website-accelerator
  * Domain Path: /languages
  * License:     GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.txt
  * Author URI:  https://shortpixel.com
  * Network:     true
+ * GitHub Plugin URI: https://github.com/fastpixel-website-accelerator/fastpixel-website-accelerator
+ * Primary Branch: main
  *
  * @package   fastpixel
  * @copyright 2024 fastpixel.io
@@ -20,7 +22,20 @@
 
 defined('ABSPATH') || exit;
 
-define('FASTPIXEL_VERSION', '1.9.0');
+/**
+ * Bootstrap file for the FastPixel Website Accelerator plugin.
+ *
+ * Defines global FASTPIXEL_* constants (plugin paths, API hosts, cache directory,
+ * cache cleanup thresholds, debug flags) and then requires inc/autoload.php.
+ *
+ * Special early-exit: when advanced-cache.php has loaded this file but the plugin
+ * itself has been removed (autoload.php missing), the stale wp-content/advanced-cache.php
+ * is deleted and bootstrap is aborted.
+ *
+ * @package FASTPIXEL
+ */
+
+define('FASTPIXEL_VERSION', '2.0.0');
 define('FASTPIXEL_NAME', 'FastPixel');
 if (!defined('FASTPIXEL_PLUGIN_DIR'))
     define('FASTPIXEL_PLUGIN_DIR', __DIR__);

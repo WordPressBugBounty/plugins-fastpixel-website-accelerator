@@ -1,16 +1,38 @@
 <?php
+/**
+ * Shared backend helpers: cache-status rendering, vary-cache popup markup,
+ * and reusable Settings-API field printers (checkbox / input / textarea /
+ * asset-exclusion editor / horizontal radio selector / save button).
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
+    /**
+     * Utility singleton shared by every backend controller.
+     *
+     * Self-instantiates at require time (bottom of file), storing itself on
+     * `self::$instance`. Exposes cache-status renderers used by the
+     * cache-status admin table and reusable HTML printers used by the
+     * settings tab callbacks.
+     */
     class FASTPIXEL_Backend_Functions
     {
+        /** @var self|null Singleton instance. */
         public static $instance;
+        /** @var FASTPIXEL_Functions Options accessor. */
         protected $functions;
+        /** @var mixed Legacy field, currently unused. */
         protected $excludes;
+        /** @var bool Cached `fastpixel_serve_stale` option. */
         protected $serve_stale;
 
+        /**
+         * Cache the functions singleton and the serve-stale flag.
+         */
         public function __construct()
         {
             self::$instance = $this;
@@ -18,14 +40,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             $this->serve_stale = $this->functions->get_option('fastpixel_serve_stale');
         }
 
+        /**
+         * @return self Singleton accessor.
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
-                self::$instance = new FASTPIXEL_Notices();
+                self::$instance = new self();
             }
             return self::$instance;
         }
 
+        /**
+         * Compute the cache-status widget shown in every posts-list row
+         * (status label + tooltip + optional device/vary-cache icons).
+         *
+         * @param string     $url  URL to check.
+         * @param array|null $data Extra context (id, selected_of_type, etc).
+         * @return array{status:string,status_display:string,html_created_time:int|string}
+         */
         public function cache_status_display($url, $data = null)
         {
             $cache_status = [
@@ -52,7 +85,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
                 $cache_status['status_display'] = '<span class="have-popup"><strong>' . esc_html__('Excluded', 'fastpixel-website-accelerator') . '</strong></span>';
                 $cache_status['status_display'] .= '<span class="have-popup dashicons dashicons-editor-help"></span>';
                 $cache_status['status_display'] .= '<div class="pop-up">' . esc_html__('URL is excluded or has dynamic content.', 'fastpixel-website-accelerator') . '</div>';
-                $cache_status['status_display'] .= $this->get_vary_cache_variants_markup($url, $check_result);
                 $cache_status['status'] = 'excluded';
                 return $cache_status;
             }
@@ -97,45 +129,153 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
                     }
                 }
             }
-            $cache_status['status_display'] .= $this->get_vary_cache_variants_markup($url, $check_result);
+            $cache_status['status_display'] .= $this->get_cache_details_markup($url, $cache_status['status']);
             return $cache_status;
         }
 
-        protected function get_vary_cache_variants_markup($url, $check_result = null): string
+        /**
+         * Extra widget printed after the status label for a cached row:
+         * the vary-cache popup when Vary Cache is on, or the
+         * desktop/mobile device icons otherwise. Non-cached rows get an
+         * empty string.
+         *
+         * @param string $url
+         * @param string $status
+         * @return string
+         */
+        //what the status column gets besides the status text: vary popup, device icons, or nothing
+        protected function get_cache_details_markup($url, $status = ''): string
         {
-            if (!$this->is_vary_cache_active()) {
+            //only the green Cached status gets details, the rest is told by the status text
+            if ($status !== 'cached') {
                 return '';
             }
+            if ($this->is_vary_cache_active()) {
+                return $this->render_vary_cache_popup($this->get_cache_variant_rows($url));
+            }
+            //cached means desktop html is on disk
+            $mobile_cached = !empty($this->functions->check_post_cache_status($url, '', true)['have_cache']);
+            return $this->render_device_icons(true, $mobile_cached);
+        }
 
-            $variants = $this->functions->get_vary_cache_variants($url);
-            //only surface the variants icon when there is something to show: either cached variants exist,
-            //or the page itself is already cached. Otherwise (queued/not-cached with no variants) it is noise.
-            $is_cached = is_array($check_result) && !empty($check_result['have_cache']);
-            if (empty($variants) && !$is_cached) {
+        /**
+         * Merge the desktop and mobile vary-cache variant lists into a
+         * single per-key structure used by the popup.
+         *
+         * @param string $url
+         * @return array
+         */
+        //the lists hold cached variants only, so being in one means cached on that device
+        protected function get_cache_variant_rows($url): array
+        {
+            $mobile_variants = $this->functions->has_mobile_cache_configuration()
+                ? $this->functions->get_vary_cache_variants($url, true)
+                : [];
+            $rows = [];
+            foreach ($this->functions->get_vary_cache_variants($url) as $variant) {
+                $rows[$variant['key']] = [
+                    'cookies' => $variant['cookies'],
+                    'stale'   => !empty($variant['need_cache']),
+                    'desktop' => true,
+                    'mobile'  => false,
+                ];
+            }
+            foreach ($mobile_variants as $variant) {
+                if (!isset($rows[$variant['key']])) {
+                    $rows[$variant['key']] = [
+                        'cookies' => $variant['cookies'],
+                        'stale'   => !empty($variant['need_cache']),
+                        'desktop' => false,
+                    ];
+                }
+                $rows[$variant['key']]['mobile'] = true;
+            }
+            return array_values($rows);
+        }
+
+        /**
+         * Build the tooltip icon + popup HTML that lists every vary-cache
+         * variant for the URL.
+         *
+         * @param array $rows
+         * @return string
+         */
+        protected function render_vary_cache_popup(array $rows): string
+        {
+            if (empty($rows)) {
                 return '';
             }
             $content = '<strong>' . esc_html__('Vary cache variants', 'fastpixel-website-accelerator') . '</strong>';
-            if (empty($variants)) {
-                $content .= '<p>' . esc_html__('No cached variants found for this URL.', 'fastpixel-website-accelerator') . '</p>';
-            } else {
-                $content .= '<ul class="fastpixel-vary-cache-variants">';
-                foreach ($variants as $index => $variant) {
-                    $cookies_json = wp_json_encode($variant['cookies'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-                    if (!is_string($cookies_json) || $cookies_json === '') {
-                        $cookies_json = '{}';
-                    }
-                    $content .= '<li><strong>' . sprintf(esc_html__('Variant %d', 'fastpixel-website-accelerator'), $index + 1) . '</strong>';
-                    if (!empty($variant['need_cache'])) {
-                        $content .= ' <span>' . esc_html__('stale', 'fastpixel-website-accelerator') . '</span>';
-                    }
-                    $content .= $this->get_vary_cache_cookies_json_markup($cookies_json) . '</li>';
-                }
-                $content .= '</ul>';
+            $content .= '<ul class="fastpixel-vary-cache-variants">';
+            foreach ($rows as $row) {
+                $content .= $this->render_vary_cache_variant($row);
             }
+            $content .= '</ul>';
 
-            return '<span class="have-popup dashicons dashicons-randomize fastpixel-vary-cache-icon" tabindex="0" role="button" aria-label="' . esc_attr__('Vary cache variants', 'fastpixel-website-accelerator') . '"></span><div class="pop-up fastpixel-vary-cache-popup">' . $content . '</div>';
+            return '<span class="have-popup dashicons dashicons-randomize fastpixel-vary-cache-icon" tabindex="0" role="button" aria-label="' .
+                esc_attr__('Vary cache variants', 'fastpixel-website-accelerator') . '"></span>' .
+                '<div class="pop-up fastpixel-vary-cache-popup">' . $content . '</div>';
         }
 
+        /**
+         * Render a single vary-cache variant row inside the popup list
+         * (cookies JSON block + desktop/mobile icons + optional "stale" tag).
+         *
+         * @param array $row
+         * @return string
+         */
+        protected function render_vary_cache_variant(array $row): string
+        {
+            $cookies_json = wp_json_encode($row['cookies'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            if (!is_string($cookies_json) || $cookies_json === '') {
+                $cookies_json = '{}';
+            }
+            //variants are separated by a divider instead of a title, so the icons sit next to the cookies block
+            $stale = !empty($row['stale'])
+                ? '<span class="fastpixel-vary-cache-variant-stale">' . esc_html__('stale', 'fastpixel-website-accelerator') . '</span>'
+                : '';
+            $body = '<div class="fastpixel-vary-cache-variant-body">' . $stale .
+                $this->get_vary_cache_cookies_json_markup($cookies_json) . '</div>';
+            return '<li>' . $body . $this->render_device_icons($row['desktop'], $row['mobile']) . '</li>';
+        }
+
+        /**
+         * Render the desktop/mobile status icons pair used when Mobile
+         * Cache is enabled. Returns an empty string when mobile cache is off.
+         *
+         * @param bool $desktop_cached
+         * @param bool $mobile_cached
+         * @return string
+         */
+        protected function render_device_icons($desktop_cached, $mobile_cached): string
+        {
+            if (!$this->functions->has_mobile_cache_configuration()) {
+                return '';
+            }
+            $devices = [
+                ['dashicons-desktop', $desktop_cached, esc_attr__('Desktop Cached', 'fastpixel-website-accelerator'), esc_attr__('Desktop Not Cached', 'fastpixel-website-accelerator')],
+                ['dashicons-smartphone', $mobile_cached, esc_attr__('Mobile Cached', 'fastpixel-website-accelerator'), esc_attr__('Mobile Not Cached', 'fastpixel-website-accelerator')],
+            ];
+            $markup = '<span class="fastpixel-vary-cache-devices">';
+            foreach ($devices as $device) {
+                list($icon, $cached, $cached_label, $empty_label) = $device;
+                $label = $cached ? $cached_label : $empty_label;
+                $markup .= '<span class="fastpixel-vary-cache-device' . ($cached ? ' is-cached' : '') .
+                    '" tabindex="0" role="img" aria-label="' . $label . '">' .
+                    '<span class="dashicons ' . $icon . '" aria-hidden="true"></span>' .
+                    '<span class="fastpixel-vary-cache-device-tooltip" role="tooltip">' . $label . '</span>' .
+                '</span>';
+            }
+            return $markup . '</span>';
+        }
+
+        /**
+         * Render the cookies JSON block inside a vary-cache variant row,
+         * with a preview + expandable popout when the JSON exceeds 180 chars.
+         *
+         * @param string $cookies_json
+         * @return string
+         */
         protected function get_vary_cache_cookies_json_markup(string $cookies_json): string
         {
             $max_length = 180;
@@ -149,6 +289,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
                 . '<div class="fastpixel-vary-cache-json-popout" role="tooltip"><pre><code>' . esc_html($cookies_json) . '</code></pre></div></div>';
         }
 
+        /**
+         * @return string|false Home URL, using the WPML-aware filter when
+         *                      SitePress is loaded.
+         */
         public function get_home_url() {
             if (function_exists('get_home_url')) {
                 if (defined('ICL_SITEPRESS_VERSION')) { //WPML is installed, need to use it for getting home url
@@ -160,11 +304,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             return false;
         }
 
+        /**
+         * @return bool Whether the `fastpixel_vary_cache` option is enabled.
+         */
         public function is_vary_cache_active(): bool
         {
             return (bool) $this->functions->get_option('fastpixel_vary_cache', false);
         }
 
+        /**
+         * Build a list of paginated page URLs for the current query base,
+         * mirroring the arguments accepted by paginate_links().
+         *
+         * @param array $args Same keys as core paginate_links() (uses
+         *                    `base`, `format`, `total`).
+         * @return array List of page URLs, one per page.
+         */
         //TODO: Check if we need to display paginated urls
         public function paginate_links($args) {
             global $wp_rewrite;
@@ -195,6 +350,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             return $page_links;
         }
 
+        /**
+         * Render a labeled checkbox with the FastPixel switch styling.
+         *
+         * @param array $args    Field defaults (field_name, checked,
+         *                       label, switch_class, data, disabled,
+         *                       description).
+         * @param bool  $display Echo when true, return the string otherwise.
+         * @return string|false|null String when !$display, false on missing
+         *                           field_name, null when echoing.
+         */
         public function print_checkbox($args = [], $display = false)
         {
             $defaults = array(
@@ -235,6 +400,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             }
         }
 
+        /**
+         * Render a labeled `<input>` (defaults to type=text) with the
+         * FastPixel styling.
+         *
+         * @param array $args    Field defaults (type, field_name,
+         *                       field_value, label, class, data, disabled,
+         *                       description, error).
+         * @param bool  $display Echo when true, return the string otherwise.
+         * @return string|false|null
+         */
         public function print_input($args = [], $display = false)
         {
             $defaults = array(
@@ -279,6 +454,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             }
         }
 
+        /**
+         * Render a labeled `<textarea>` with the FastPixel styling.
+         *
+         * @param array $args    Field defaults (field_name, field_value,
+         *                       label, class, placeholder, data, disabled,
+         *                       description, error).
+         * @param bool  $display Echo when true, return the string otherwise.
+         * @return string|false|null
+         */
         public function print_textarea($args = [], $display = false)
         {
             $defaults = array(
@@ -319,6 +503,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             }
         }
 
+        /**
+         * Render the JSON-backed asset exclusions editor (URL / regex rows
+         * with optional exclude/nodelay behaviour). Used by the CSS and JS
+         * tabs; the frontend JS reads/writes the hidden JSON field.
+         *
+         * @param array $args    Field defaults; `allow_regex`,
+         *                       `allow_nodelay`, `show_behavior`, and the
+         *                       various *_label overrides control the UI.
+         * @param bool  $display Echo when true, return the string otherwise.
+         * @return string|false|null
+         */
         public function print_asset_exclusions($args = [], $display = false)
         {
             $defaults = [
@@ -426,6 +621,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             }
         }
 
+        /**
+         * Sanitize a JSON string (or already-decoded array) of asset
+         * exclusion rules into a de-duplicated list of
+         * `{type,value,behavior}` entries.
+         *
+         * @param mixed $raw_rules     Incoming JSON string or array.
+         * @param bool  $allow_nodelay Whether the `nodelay` behaviour is
+         *                             allowed (JS tab yes, CSS tab no).
+         * @return array
+         */
         public function sanitize_asset_exclusion_rules($raw_rules, $allow_nodelay = true)
         {
             $decoded = is_string($raw_rules) ? json_decode($raw_rules, true) : $raw_rules;
@@ -466,6 +671,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             return $rules;
         }
 
+        /**
+         * Render a horizontal radio-style selector (used by the
+         * JavaScript/Images/Object Cache method fields).
+         *
+         * @param array $args    Field defaults (field_name, field_values,
+         *                       selected, label, class, data, disabled,
+         *                       description, value_descriptions).
+         * @param bool  $display Echo when true, return the string otherwise.
+         * @return string|false|null
+         */
         public function print_horizontal_selector($args = [], $display = false) {
             $defaults = array(
                 'field_name'   => '',
@@ -521,6 +736,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
             }
         }
 
+        /**
+         * Echo the "Save Settings" submit button used by the settings tabs.
+         *
+         * @return void
+         */
         public function print_save_button()
         {
             echo '<button class="save-button" name="settings-submit"><i class="fastpixel-icon save"></i>' . esc_html__('Save Settings', 'fastpixel-website-accelerator') . '</button>';

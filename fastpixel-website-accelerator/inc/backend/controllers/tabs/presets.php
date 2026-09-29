@@ -1,15 +1,36 @@
 <?php
+/**
+ * Presets settings tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Presets')) {
+    /**
+     * "Presets" tab in the FastPixel settings screen.
+     *
+     * Provides three named preset bundles (`safe`, `basic`, `fast`) that map
+     * to values for JavaScript, image, font, and speculation-rules options.
+     * The presets are exposed to the frontend via
+     * `wp_localize_script('fastpixel-backend', 'fastpixel_presets', ...)`.
+     * Self-instantiates at require time.
+     */
     class FASTPIXEL_Tab_Presets extends FASTPIXEL_UI_Tab
     {
+        /** @var string Display name (localized in constructor). */
         protected $name = 'Presets';
+        /** @var string Tab slug used in URLs. */
         protected $slug = 'presets';
+        /** @var int Order of the tab in the sidebar. */
         protected $order = 3;
 
+        /**
+         * Localize the label and localize the presets/settings arrays onto
+         * the `fastpixel-backend` script when on the FastPixel settings page.
+         */
         public function __construct() {
             parent::__construct();
             $this->name = esc_html__('Presets', 'fastpixel-website-accelerator');
@@ -22,11 +43,27 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Presets')) {
                 }
             });
         }
+
+        /**
+         * The Presets tab renders JS-driven cards; no Settings API fields.
+         *
+         * @return void
+         */
         public function settings() {
             if (!$this->check_capabilities()) {
                 return;
             }
         }
+
+        /**
+         * Return the option-value bundles for each preset.
+         *
+         * When the core "Speculation Rules" plugin is loaded (constant
+         * `SPECULATION_RULES_VERSION`), the three speculation-rules fields
+         * are stripped from every preset to avoid conflicts.
+         *
+         * @return array<string,array<string,mixed>> Keyed by preset slug.
+         */
         public function get_presets() {
             $presets = [
                 'safe' => [
@@ -70,6 +107,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Presets')) {
             }
             return $presets;
         }
+        /**
+         * Return the list of option keys the presets can toggle.
+         *
+         * Used by the frontend to detect drift between the currently saved
+         * settings and any preset.
+         *
+         * @return string[]
+         */
         public function get_settings()
         {
             $functions = FASTPIXEL_Functions::get_instance();

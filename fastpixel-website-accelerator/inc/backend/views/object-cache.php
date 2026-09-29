@@ -1,4 +1,25 @@
 <?php
+/**
+ * Object Cache tab view (settings page fragment).
+ *
+ * Rendered by FASTPIXEL_Tab_Object_Cache
+ * (inc/backend/controllers/tabs/object-cache.php) via
+ * FASTPIXEL_UI_Tab::show_view(); $this is the tab controller instance.
+ *
+ * Renders the Settings API sections registered under
+ * FASTPIXEL_TEXTDOMAIN . '-object-cache' and appends a footer action
+ * bar containing the standard save button plus a nonce-protected
+ * "Purge Object Cache" link. The purge link is only shown for
+ * persisted redis/memcached back-ends, as reported by
+ * get_persisted_connected_object_cache_method().
+ *
+ * Expected in scope:
+ *   $this               - FASTPIXEL_Tab_Object_Cache instance.
+ *   $this->be_functions - FASTPIXEL_Backend_Functions helper for
+ *                         print_save_button().
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;

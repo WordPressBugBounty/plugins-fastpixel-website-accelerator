@@ -1,22 +1,55 @@
 <?php
+/**
+ * Diagnostics test: the WP_CACHE constant is defined and truthy.
+ *
+ * Reads wp-config.php directly via WP_Filesystem so a runtime redefinition
+ * cannot mask a missing define. Auto-repairs the file when it is writable;
+ * otherwise adds an error notice for the site owner.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 use Exception;
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Cache')) {
-    class FASTPIXEL_Diag_Test_Wp_Cache extends FASTPIXEL_Diag_Test 
+    /**
+     * Concrete diagnostics test for the WP_CACHE constant.
+     */
+    class FASTPIXEL_Diag_Test_Wp_Cache extends FASTPIXEL_Diag_Test
     {
+        /**
+         * @var int
+         */
         protected $order_id = 16;
+
+        /**
+         * @var string
+         */
         protected $name = 'WP_CACHE Constant';
+
+        /**
+         * @var FASTPIXEL_Functions
+         */
         protected $functions;
 
+        /**
+         * Constructor: resolves the functions singleton.
+         */
         public function __construct()
         {
             parent::__construct();
             $this->functions = FASTPIXEL_Functions::get_instance();
         }
 
+        /**
+         * Reads wp-config.php via WP_Filesystem, marks the test passed if
+         * WP_CACHE is defined and truthy, else attempts an auto-fix or
+         * emits a "please define WP_CACHE manually" notice.
+         *
+         * @return void
+         */
         public function test() {
             $result = $this->check_wp_config_directly();
             if ($result['wp_cache'] == true) {
@@ -37,6 +70,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Cache')) {
             }
         }
 
+        /**
+         * Loads and inspects wp-config.php directly through WP_Filesystem.
+         *
+         * @throws Exception Caught locally to flip the "writable" flag.
+         * @return array{wp_cache:bool, writable:bool}
+         *     wp_cache => true when the file already defines WP_CACHE as truthy.
+         *     writable => false when wp-config.php cannot be opened for writing.
+         */
         protected function check_wp_config_directly() {
             //initializing filesystem
             global $wp_filesystem;
@@ -71,6 +112,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Cache')) {
             return $ret;
         }
 
+        /**
+         * @return void Populates $name with the localized label.
+         */
         public function l10n_name()
         {
             $this->name = esc_html__('WP_CACHE Constant', 'fastpixel-website-accelerator');

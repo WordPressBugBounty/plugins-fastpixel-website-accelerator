@@ -1,25 +1,65 @@
 <?php
+/**
+ * Pages / main settings tab.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
+    /**
+     * "Pages" tab (slug `pages`) — the primary settings tab.
+     *
+     * Registers a large set of options (serve stale, logged-in cache,
+     * cache-size limit + cron, vary cache + cookies, mobile cache,
+     * speculation rules + mode + eagerness, URL / cookie / user-agent /
+     * parameter / post-type exclusions, always-purge URLs). Self-instantiates
+     * at require time. Hooks:
+     *  - `fastpixel/tabs/loaded` (priority 99) — the save handler runs last
+     *    so per-field sanitize callbacks have already computed their
+     *    purge-all decisions.
+     *  - Fires `fastpixel/settings_tab/init_settings` and
+     *    `fastpixel/settings_tab/save_options` extension points for other
+     *    modules (WooCommerce, etc.).
+     *  - Applies `fastpixel/settings_tab/purge_all` before deciding whether
+     *    to trigger a global cache purge.
+     */
     class FASTPIXEL_Tab_Settings extends FASTPIXEL_UI_Tab
     {
+        /** @var string Display name (localized in constructor). */
         protected $name = 'Pages';
+        /** @var string Tab slug used in URLs. */
         protected $slug = 'pages';
+        /** @var int Order of the tab in the sidebar. */
         protected $order = 4;
+        /** @var string Cache directory path (populated by the base class). */
         public $cache_dir;
+        /** @var string Advanced-cache config filename (populated by the base class). */
         protected $config_file;
+        /** @var string Current FastPixel API key. */
         protected $api_key;
+        /** @var bool Whether saving this tab should trigger a full cache purge. */
         protected $purge_all = false;
 
+        /**
+         * Localize the tab label and hook the save handler at priority 99
+         * so per-field sanitize callbacks fire first.
+         */
         public function __construct() {
             parent::__construct();
             $this->name = esc_html__('Pages', 'fastpixel-website-accelerator');
             add_action('fastpixel/tabs/loaded', [$this, 'save_options'], 99);
         }
 
+        /**
+         * Register the full set of Settings API options and fields for the
+         * Pages tab and fire `fastpixel/settings_tab/init_settings` so
+         * external modules (e.g. WooCommerce) can add their own fields.
+         *
+         * @return void
+         */
         public function settings() {
             if (!$this->check_capabilities()) {
                 return;
@@ -51,6 +91,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_always_purge_urls', ['type' => 'array']);
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_vary_cache', ['type' => 'boolean']);
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_vary_cache_cookies', ['type' => 'string']);
+            register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_mobile_cache', ['type' => 'boolean']);
             // Register a new section in the "settings" page.
             add_settings_section(
                 'fastpixel_settings_section',
@@ -95,6 +136,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 ]
             );
             $this->register_vary_cache_settings();
+            $this->register_mobile_cache_settings();
             if (!defined('SPECULATION_RULES_VERSION')) { //displaying speculation rules fields only if speculation rules plugin is not installed/enabled
                 $field_title = esc_html__('Speculation Rules', 'fastpixel-website-accelerator');
                 add_settings_field(
@@ -224,6 +266,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             do_action('fastpixel/settings_tab/init_settings');
         }
 
+        /**
+         * Render the "Serve Stale" checkbox for `fastpixel_serve_stale`.
+         *
+         * @param array $args Settings API args.
+         * @return void
+         */
         public function field_serve_stale_cb($args) {
             // Get the value of the setting we've registered with register_setting()
             $serve_stale = $this->functions->get_option('fastpixel_serve_stale', false);
@@ -235,6 +283,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Render the "Display cached pages for logged-in users" checkbox.
+         *
+         * @param array $args Settings API args.
+         * @return void
+         */
         public function fastpixel_display_cached_for_logged_cb($args) {
             // Get the value of the setting we've registered with register_setting()
             $enabled = $this->functions->get_option('fastpixel_display_cached_for_logged', false);
@@ -246,6 +300,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Render the "Cache Size Limit" switch + GB input, plus an inline
+         * WP-Cron-disabled warning when appropriate. Falls back to the
+         * legacy `fastpixel_expired_cleanup_days` value when the GB option
+         * is unset.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_expired_cleanup_cb($args)
         {
             $enabled = (bool) $this->functions->get_option('fastpixel_expired_cleanup', false);
@@ -256,8 +319,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             $cache_limit_gb = $this->sanitize_cache_limit_gb($cache_limit_gb);
             $description = esc_html__('Choose the maximum cache size you want FastPixel to maintain. As the cache approaches this limit, cleanup becomes more aggressive, purging cache for the least recently accessed pages first.', 'fastpixel-website-accelerator');
             $cron_warning = '';
-            if ($this->is_wp_cron_disabled()) {
-                $cron_warning = '<div class="fastpixel-cache-size-warning">' . esc_html__('WP-Cron is currently disabled. To make sure the Cache Size Limit works correctly, please enable WP-Cron.', 'fastpixel-website-accelerator') . '</div>';
+            if ($enabled && $this->is_wp_cron_disabled()) {
+                $cron_warning = '<div class="fastpixel-cache-size-warning">' . esc_html__('WP-Cron is disabled on this site. The Cache Size Limit needs a cron to run automatically, so please make sure a real system cron job calling wp-cron.php is set up.', 'fastpixel-website-accelerator') . '</div>';
             }
             $checked = checked($enabled, true, false);
             $switch = sprintf('<switch>
@@ -286,6 +349,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             echo $output; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
         }
 
+        /**
+         * Register the Vary Cache Settings API field.
+         *
+         * @return void
+         */
         protected function register_vary_cache_settings(): void
         {
             $field_title = esc_html__('Vary Cache', 'fastpixel-website-accelerator');
@@ -302,6 +370,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             );
         }
 
+        /**
+         * Render the Vary Cache switch and the "Important Cookies" textarea.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_vary_cache_cb($args)
         {
             $vary_cache = $this->functions->get_option('fastpixel_vary_cache', false);
@@ -328,7 +402,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 'field_name'  => 'fastpixel_vary_cache_cookies',
                 'field_value' => $vary_cache_cookies,
                 'label'       => esc_html__('Important Cookies', 'fastpixel-website-accelerator'),
-                'description' => sprintf(esc_html__('Add one cookie name per line. Adding a cookie is mandatory, otherwise Vary Cache will not work. Values are read dynamically from the current request. %1$s.', 'fastpixel-website-accelerator'), sprintf('<a href="https://fastpixel.io/docs/what-is-vary-cache/" target="_blank">%1$s</a>', esc_html__('Read More', 'fastpixel-website-accelerator'))),
+                'description' => sprintf(esc_html__('Add one cookie name per line. Adding a cookie is mandatory, otherwise Vary Cache will not work. Values are read dynamically from the current request. %1$s.', 'fastpixel-website-accelerator'), sprintf('<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/what-is-vary-cache/', 'plugin_settings')) . '" target="_blank">%1$s</a>', esc_html__('Read More', 'fastpixel-website-accelerator'))),
                 'placeholder' => "woocommerce_items_in_cart\nwp_woocommerce_session_",
                 'disabled'    => !$vary_cache
             ], false);
@@ -342,6 +416,77 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             echo $output; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
         }
 
+        /**
+         * Register the Mobile Cache Settings API field.
+         *
+         * @return void
+         */
+        protected function register_mobile_cache_settings(): void
+        {
+            $field_title = esc_html__('Mobile Cache', 'fastpixel-website-accelerator');
+            add_settings_field(
+                'fastpixel_mobile_cache',
+                $field_title,
+                [$this, 'field_mobile_cache_cb'],
+                FASTPIXEL_TEXTDOMAIN,
+                'fastpixel_settings_section',
+                [
+                    'class' => 'fastpixel-settings-form-row',
+                    'label' => $field_title
+                ]
+            );
+        }
+
+        /**
+         * Render the Mobile Cache switch.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
+        public function field_mobile_cache_cb($args)
+        {
+            $mobile_cache = $this->functions->get_option('fastpixel_mobile_cache', false);
+            $checked = checked($mobile_cache, true, false);
+            $field_name = 'fastpixel_mobile_cache';
+
+            $switch = sprintf('<switch>
+            <label>
+                <input type="checkbox" class="fastpixel-switch" id="%1$s" name="%1$s" value="1" %2$s>
+                <div class="the_switch">&nbsp;</div>
+                %3$s
+            </label>
+            </switch>
+            <span class="fastpixel-switch-description fastpixel-setting-description">%4$s</span>',
+                $field_name,
+                $checked,
+                $args['label'],
+                sprintf(esc_html__('Creates separate optimized cache for mobile visitors. Each page is optimized for both desktop and mobile, so this feature doubles your pageview usage. %1$s.', 'fastpixel-website-accelerator'), sprintf('<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/fastpixel-mobile-cache/', 'plugin_settings')) . '" target="_blank">%1$s</a>', esc_html__('Read More', 'fastpixel-website-accelerator')))
+            );
+
+            $output = '<setting id="' . $field_name . '-container" class="switch"><content>' . $switch . '</content></setting>';
+
+            echo $output; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        }
+
+        /**
+         * Persist the Mobile Cache option from POST.
+         *
+         * @return void
+         */
+        protected function save_mobile_cache_options(): void
+        {
+            $mobile_cache = isset($_POST['fastpixel_mobile_cache']) && 1 == sanitize_text_field($_POST['fastpixel_mobile_cache']) ? 1 : 0;
+            $this->functions->update_option('fastpixel_mobile_cache', $mobile_cache);
+        }
+
+        /**
+         * Persist the Vary Cache option and its cookies textarea. If the
+         * switch is on but the cookies list is empty, force the switch off
+         * and add a warning flash notice (an empty vary key is rejected by
+         * the FastPixel cache server).
+         *
+         * @return void
+         */
         protected function save_vary_cache_options(): void
         {
             $vary_cache = isset($_POST['fastpixel_vary_cache']) && 1 == sanitize_text_field($_POST['fastpixel_vary_cache']) ? 1 : 0;
@@ -361,6 +506,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             $this->functions->update_option('fastpixel_vary_cache_cookies', $cookies);
         }
 
+        /**
+         * Sanitize the cache size limit input. Accepts comma or dot as the
+         * decimal separator; falls back to FASTPIXEL_DEFAULT_CACHE_LIMIT_GB
+         * when the input is not a positive number.
+         *
+         * @param mixed $value Incoming value.
+         * @return float Sanitised GB limit.
+         */
         public function sanitize_cache_limit_gb($value): float
         {
             if (is_string($value)) {
@@ -379,21 +532,32 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             return $value;
         }
 
+        /**
+         * @return bool Whether WP-Cron is disabled via DISABLE_WP_CRON.
+         */
         protected function is_wp_cron_disabled(): bool
         {
             return defined('DISABLE_WP_CRON') && DISABLE_WP_CRON;
         }
 
+        /**
+         * Render the Speculation Rules switch and the Mode/Eagerness radio
+         * groups.
+         *
+         * @param array $args Settings API args.
+         * @return false|void False if `$field_name` is empty (unreachable
+         *                    given the hardcoded value).
+         */
         public function field_speculation_rules_cb($args)
         {
             // Get the value of the setting we've registered with register_setting()
             $speculation_rules = $this->functions->get_option('fastpixel_speculation_rules');
             /* translators: %1$s used to display "a" tag, nothing to translate */
-            $description = sprintf(esc_html__('Enable speculation rules. %1$s.', 'fastpixel-website-accelerator'), sprintf('<a href="https://fastpixel.io/docs/what-are-the-speculation-rules/" target="_blank">%1$s</a>', esc_html__('Read More', 'fastpixel-website-accelerator')));
+            $description = sprintf(esc_html__('Enable speculation rules. %1$s.', 'fastpixel-website-accelerator'), sprintf('<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/what-are-the-speculation-rules/', 'plugin_settings')) . '" target="_blank">%1$s</a>', esc_html__('Read More', 'fastpixel-website-accelerator')));
             $checked = checked($speculation_rules, true, false);
             $field_name = 'fastpixel_speculation_rules';
             $label = $args['label'];
-            $disabled = (!empty($args['disabled']) && true === $$args['disabled']) ? 'disabled' : '';
+            $disabled = (!empty($args['disabled']) && true === $args['disabled']) ? 'disabled' : '';
             if (empty($field_name)) {
                 return false;
             }
@@ -421,21 +585,42 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             echo $output; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
         }
 
+        /**
+         * No-op — the speculation-mode radios are drawn inside
+         * field_speculation_rules_cb() but this stub still needs to exist
+         * because it is registered with add_settings_field().
+         *
+         * @param array $args
+         * @return void
+         */
         public function field_speculation_mode_cb($args)
         {
             return;
         }
 
+        /**
+         * No-op — the speculation-eagerness radios are drawn inside
+         * field_speculation_rules_cb().
+         *
+         * @param array $args
+         * @return void
+         */
         public function field_speculation_eagerness_cb($args)
         {
             return;
         }
 
+        /**
+         * Render the Page Exclusions textarea.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_exclusions_cb($args) {
             // Get the value of the setting we've registered with register_setting()
             $exclusions = stripslashes($this->functions->get_option('fastpixel_exclusions'));
             /* translators: %1$s used to display "read more" link, %2$s for br tag, %3$s for new line example, nothing to translate */
-            $description = sprintf(esc_html__('Each URL should be added on a new line and the * character can be used to exclude pages in bulk. %1$s. %2$sExamples: /checkout/%3$s', 'fastpixel-website-accelerator'), '<a href="https://fastpixel.io/docs/fastpixel-exclusions/" target="_blank">' . esc_html(__('Read More', 'fastpixel-website-accelerator')) . '</a>', '<br/>', '<br/><span class="fastpixel-page-excludes-example-2d-row">/page/*</span>');
+            $description = sprintf(esc_html__('Each URL should be added on a new line and the * character can be used to exclude pages in bulk. %1$s. %2$sExamples: /checkout/%3$s', 'fastpixel-website-accelerator'), '<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/fastpixel-exclusions/', 'plugin_settings')) . '" target="_blank">' . esc_html(__('Read More', 'fastpixel-website-accelerator')) . '</a>', '<br/>', '<br/><span class="fastpixel-page-excludes-example-2d-row">/page/*</span>');
             $this->be_functions->print_textarea([
                 'field_name'  => 'fastpixel_exclusions',
                 'field_value' => $exclusions,
@@ -444,6 +629,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Render the Cookie Exclusions textarea.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_cookie_exclusions_cb($args)
         {
             $cookie_exclusions = (string) $this->functions->get_option('fastpixel_cookie_exclusions', '');
@@ -457,11 +648,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Render the User-agent Exclusions textarea.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_user_agent_exclusions_cb($args)
         {
             $user_agent_exclusions = (string) $this->functions->get_option('fastpixel_user_agent_exclusions', '');
             /* translators: %1$s is the "Read More" link, %2$s is a br tag */
-            $description = sprintf(esc_html__('Visitors whose user agent matches one of these will not trigger page optimizations and they will not be served cached pages, helping reduce pageview usage. Each user agent should be added on a new line and the * character can be used as a wildcard. Most known crawlers and bots are excluded by default. %1$s.%2$sExample: SomeBot/1.0', 'fastpixel-website-accelerator'), '<a href="https://fastpixel.io/docs/user-agent-exclusions/" target="_blank">' . esc_html(__('Read More', 'fastpixel-website-accelerator')) . '</a>', '<br/>');
+            $description = sprintf(esc_html__('Visitors whose user agent matches one of these will not trigger page optimizations and they will not be served cached pages, helping reduce pageview usage. Each user agent should be added on a new line and the * character can be used as a wildcard. Most known crawlers and bots are excluded by default. %1$s.%2$sExample: SomeBot/1.0', 'fastpixel-website-accelerator'), '<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/user-agent-exclusions/', 'plugin_settings')) . '" target="_blank">' . esc_html(__('Read More', 'fastpixel-website-accelerator')) . '</a>', '<br/>');
             $this->be_functions->print_textarea([
                 'field_name'  => 'fastpixel_user_agent_exclusions',
                 'field_value' => $user_agent_exclusions,
@@ -471,6 +668,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Render the "Ignore Unregistered Parameters" switch and its
+         * expandable list of registered query vars merged with any custom
+         * parameters from `fastpixel_registered_params_custom`.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_exclude_all_params_cb($args)
         {
             // Get the value of the settings we've registered with register_setting()
@@ -544,11 +749,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             <?php
         }
 
+        /**
+         * Render the Parameter Exclusions textarea.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_params_exclusions_cb($args) {
             // Get the value of the setting we've registered with register_setting()
             $params_exclusions = $this->functions->get_option('fastpixel_params_exclusions');
             /* translators: %s used to display "br" tag, nothing to translate */
-            $description = sprintf(esc_html__('Request parameters that should exclude pages from caching. Each parameter should be added on a new line. %1$s.%2$sExample: param_name=param_value, another_param_name', 'fastpixel-website-accelerator'), '<a href="https://fastpixel.io/docs/fastpixel-exclusions/" target="_blank">' . esc_html(__('Read More', 'fastpixel-website-accelerator')) . '</a>', '<br/>');
+            $description = sprintf(esc_html__('Request parameters that should exclude pages from caching. Each parameter should be added on a new line. %1$s.%2$sExample: param_name=param_value, another_param_name', 'fastpixel-website-accelerator'), '<a href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/fastpixel-exclusions/', 'plugin_settings')) . '" target="_blank">' . esc_html(__('Read More', 'fastpixel-website-accelerator')) . '</a>', '<br/>');
             $this->be_functions->print_textarea([
                 'field_name'  => 'fastpixel_params_exclusions',
                 'field_value' => $params_exclusions,
@@ -558,6 +769,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Render the Post Type Exclusions dual-list picker.
+         *
+         * Applies `fastpixel/settings_tab/disabled_post_types` (default:
+         * `['attachment']`) to hide post types that should never be
+         * exclusion targets.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_exclude_post_types_cb($args)
         {
             // Get the value of the setting we've registered with register_setting()
@@ -608,6 +829,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             <?php
         }
 
+        /**
+         * Render the Always Purge URL(s) textarea.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
         public function field_always_purge_urls_cb($args)
         {
             // Get the value of the setting we've registered with register_setting()
@@ -624,6 +851,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             ], true);
         }
 
+        /**
+         * Persist every option registered by this tab from a validated POST,
+         * then fire `fastpixel/settings_tab/save_options`, probe pageview
+         * status, and — when the aggregated
+         * `fastpixel/settings_tab/purge_all` filter is truthy — trigger a
+         * full cache purge with a success notice. Also warns when the cache
+         * size limit is enabled while WP-Cron is disabled.
+         *
+         * @return void
+         */
         public function save_options() {
             if (!$this->validate_settings_save_request()) {
                 return;
@@ -632,12 +869,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             $this->functions->update_option('fastpixel_serve_stale', $stale);
             $dcflin = isset($_POST['fastpixel_display_cached_for_logged']) && 1 == sanitize_text_field($_POST['fastpixel_display_cached_for_logged']) ? 1 : 0;
             $this->functions->update_option('fastpixel_display_cached_for_logged', $dcflin);
+            $previous_expired_cleanup = (bool) $this->functions->get_option('fastpixel_expired_cleanup', false);
             $expired_cleanup = isset($_POST['fastpixel_expired_cleanup']) && 1 == sanitize_text_field($_POST['fastpixel_expired_cleanup']) ? 1 : 0;
             $this->functions->update_option('fastpixel_expired_cleanup', $expired_cleanup);
+            if ($expired_cleanup && !$previous_expired_cleanup) {
+                $this->functions->update_option('fastpixel_cache_cleanup_enabled_at', time());
+                $this->functions->delete_option('fastpixel_cache_cleanup_last_run');
+            } elseif (!$expired_cleanup) {
+                $this->functions->delete_option('fastpixel_cache_cleanup_enabled_at');
+                $this->functions->delete_option('fastpixel_cache_cleanup_last_run');
+            }
             $expired_cleanup_limit_gb = isset($_POST['fastpixel_expired_cleanup_limit_gb']) ? $this->sanitize_cache_limit_gb($_POST['fastpixel_expired_cleanup_limit_gb']) : (float) FASTPIXEL_DEFAULT_CACHE_LIMIT_GB;
             $this->functions->update_option('fastpixel_expired_cleanup_limit_gb', $expired_cleanup_limit_gb);
             $this->functions->delete_option('fastpixel_expired_cleanup_days');
             $this->save_vary_cache_options();
+            $this->save_mobile_cache_options();
             //speculation rules
             $sp_rules = isset($_POST['fastpixel_speculation_rules']) && 1 == sanitize_text_field($_POST['fastpixel_speculation_rules']) ? 1 : 0;
             $this->functions->update_option('fastpixel_speculation_rules', $sp_rules);
@@ -680,10 +926,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             /* translators: for %1$s text is used which tells that cache was cleared and pages are being generated. This text is translated separately. */
             $notices->add_flash_notice(sprintf(esc_html__('Settings saved successfully. %1$s', 'fastpixel-website-accelerator'), $text_cleared), 'success', false);
             if ($expired_cleanup && $this->is_wp_cron_disabled()) {
-                $notices->add_flash_notice(esc_html__('FastPixel Website Accelerator: Cache Size Limit is enabled, but WP-Cron is disabled. Please enable WP-Cron for automatic cleanup to run.', 'fastpixel-website-accelerator'), 'warning', false);
+                $notices->add_flash_notice(esc_html__('FastPixel Website Accelerator: Cache Size Limit is enabled, but WP-Cron is disabled. Please make sure a real system cron job calling wp-cron.php is set up for automatic cleanup to run.', 'fastpixel-website-accelerator'), 'warning', false);
             }
         }
 
+        /**
+         * Persist `fastpixel_exclusions`. When the value changes, delete
+         * every already-cached file that matches an entry so the next
+         * request is a miss.
+         *
+         * @return void
+         */
         protected function save_excludes() {
             //added extra check to avoid pcp validation notice
             if (!$this->validate_settings_save_request(false)) {
@@ -714,6 +967,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             }
         }
 
+        /**
+         * Persist `fastpixel_always_purge_urls` when it changes.
+         *
+         * @return void
+         */
         protected function save_purge_urls()
         {
             //added extra check to avoid pcp validation notice
@@ -731,6 +989,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             }
         }
 
+        /**
+         * Whitelist the speculation-mode option.
+         *
+         * @param mixed $value Incoming value.
+         * @return string 'prefetch', 'prerender', or 'prerender' fallback.
+         */
         public function sanitize_fastpixel_speculation_mode($value) {
             if (!in_array(sanitize_text_field($value), ['prefetch', 'prerender'])) {
                 return 'prerender';
@@ -738,6 +1002,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             return $value;
         }
 
+        /**
+         * Whitelist the speculation-eagerness option.
+         *
+         * @param mixed $value Incoming value.
+         * @return string 'conservative'/'moderate'/'eager' or 'moderate' fallback.
+         */
         public function sanitize_fastpixel_speculation_eagerness($value)
         {
             if (!in_array(sanitize_text_field($value), ['conservative', 'moderate', 'eager'])) {
@@ -746,6 +1016,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             return $value;
         }
 
+        /**
+         * Sanitize callback for `fastpixel_excluded_post_types`. Sets
+         * `$purge_all` when the array of excluded types actually changes so
+         * the wider settings save triggers a global cache purge.
+         *
+         * @param mixed $value Incoming value.
+         * @return mixed The value unchanged.
+         */
         public function sanitize_fastpixel_post_types_exclusion_cb($value)
         {
             $old_value = $this->functions->get_option('fastpixel_excluded_post_types');

@@ -1,4 +1,14 @@
 <?php
+/**
+ * "Purge single item cache" admin-post action.
+ *
+ * Purges the cache entry for one URL: the homepage, a taxonomy term, an
+ * author archive, a post-type archive, or a specific post/page identified
+ * by numeric id. Requires manage_options and the `fastpixel_purge_cache`
+ * nonce; wp_die() on failure.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 use FASTPIXEL\FASTPIXEL_Backend_Cache;
@@ -7,17 +17,42 @@ use FASTPIXEL\FASTPIXEL_Notices;
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Action_Fastpixel_Purge_Single_Cache')) {
+    /**
+     * Concrete action model that purges a single URL from the cache.
+     */
     class FASTPIXEL_Action_Fastpixel_Purge_Single_Cache extends FASTPIXEL_Action_Model {
 
+        /**
+         * @var FASTPIXEL_Backend_Cache
+         */
         private $backend_cache;
+
+        /**
+         * @var FASTPIXEL_Notices
+         */
         private $notices;
 
-        public function __construct($action_name) 
+        /**
+         * Constructor: resolves cache/notices singletons.
+         *
+         * @param string $action_name Nonce/action identifier.
+         */
+        public function __construct($action_name)
         {
             parent::__construct($action_name);
             $this->backend_cache = FASTPIXEL_Backend_Cache::get_instance();
             $this->notices = FASTPIXEL_Notices::get_instance();
         }
+
+        /**
+         * Reads purge_id / purge_type from the request, resolves the
+         * corresponding URL and dispatches to FASTPIXEL_Backend_Cache.
+         *
+         * Supported purge_type values: 'taxonomy', 'author', 'archive',
+         * and a fallback branch that treats purge_type as a post type slug.
+         *
+         * @return void
+         */
         public function do_action()
         {
             $cache_nonce = isset($_REQUEST['fastpixel_cache_nonce']) ? sanitize_text_field($_REQUEST['fastpixel_cache_nonce']) : false;

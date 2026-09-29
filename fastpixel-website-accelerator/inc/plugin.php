@@ -1,18 +1,40 @@
 <?php
+/**
+ * FastPixel main plugin controller: activation, deactivation, upgrade wiring.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
+    /**
+     * Wires activation/deactivation hooks, keeps the advanced-cache.php drop-in in sync with
+     * the plugin version, and forwards ObjectCache save events to the sync helper. Not a
+     * singleton (autoload flow instantiates once, from inc/autoload.php). On admin/CLI runs
+     * it also registers register_activation_hook / register_deactivation_hook.
+     */
     class FASTPIXEL_Plugin
     {
+        /**
+         * Plugin versions whose upgrade path requires a full cache purge_all().
+         *
+         * @var string[]
+         */
         private const VERSIONS_REQUIRE_PURGE = [
             // Add versions here that require a purge on upgrade.
             '1.0.0',
         ];
+        /** @var FASTPIXEL_Config_Model Cache configuration singleton. */
         private $cache_config;
+        /** @var FASTPIXEL_Functions Functions helper singleton. */
         protected $functions;
 
+        /**
+         * Wires config/functions singletons, activation hooks on admin/CLI, plugin upgrade
+         * clean-up + regeneration for advanced-cache.php, and the object-cache sync bridge.
+         */
         public function __construct()
         {
             $this->cache_config = FASTPIXEL_Config_Model::get_instance();
@@ -28,6 +50,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             add_action('wp_ajax_fastpixel_deactivate_plugin_feedback', [$this, 'feedback']);
         }
 
+        /**
+         * Registers activation/deactivation hooks. Called only from admin or WP-CLI context.
+         *
+         * @return void
+         */
         public function admin_init()
         {
             //registering activate/deactivate plugin hooks
@@ -35,8 +62,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             register_deactivation_hook(FASTPIXEL_PLUGIN_FILE, [$this, 'deactivate']);
         }
 
+        /**
+         * Plugin activation callback.
+         *
+         * Rejects per-blog activation on multisite, probes pageviews status, runs the diag
+         * suite, writes advanced-cache.php + wp-config.php's WP_CACHE, ensures the cache
+         * directory tree exists, seeds "fresh install" defaults (the "Fast" preset), redirects
+         * new users to onboarding, saves the config file, schedules the cache cleanup job,
+         * conditionally triggers purge_all on flagged upgrade versions, and records the
+         * current plugin version.
+         *
+         * @return void
+         */
         public function activate()
-        {   
+        {
             $default_cache_limit_gb = (float) FASTPIXEL_DEFAULT_CACHE_LIMIT_GB;
             if (is_multisite() && get_current_blog_id() > 1) {
                 wp_die(esc_html__('Only network activation allowed', 'fastpixel-website-accelerator'));
@@ -123,6 +162,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             $this->functions->update_option('fastpixel_plugin_version', FASTPIXEL_VERSION);
         }
 
+        /**
+         * Plugin deactivation callback.
+         *
+         * Optionally clears the cache directory (when ?fastpixel-delete-cached-files=1 or
+         * ?fastpixel-action=delete_cached_files is present) and the FastPixel options
+         * (?fastpixel-delete-options=1), removes advanced-cache.php, disables the
+         * object-cache drop-in, flips WP_CACHE off in wp-config.php, and clears the
+         * cache cleanup cron schedule.
+         *
+         * @return void
+         */
         public function deactivate()
         {
             if (class_exists('FASTPIXEL\FASTPIXEL_Request')) {
@@ -151,6 +201,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             }
         }
 
+        /**
+         * fastpixel/objectcache/after_save handler that keeps wp-content/object-cache.php in
+         * sync with the saved settings and logs the sync error surface on failure.
+         *
+         * @param array $object_cache_data Payload passed by the objectcache save action; non-arrays default to [].
+         * @return void
+         */
         public function sync_object_cache_dropin($object_cache_data = [])
         {
             $payload = is_array($object_cache_data) ? $object_cache_data : [];
@@ -163,6 +220,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             }
         }
 
+        /**
+         * wp_ajax_fastpixel_deactivate_plugin_feedback handler.
+         *
+         * Verifies the deactivate-plugin nonce, forwards the {reason, details, anonymous}
+         * payload to FASTPIXEL_Request::feedback() and prints a JSON status envelope.
+         * Ends the request via wp_die() in both branches.
+         *
+         * @return void
+         */
         public function feedback() {
             check_ajax_referer('fastpixel_deactivate_plugin', 'security');
             $reason = isset($_POST['reason']) && !empty($_POST['reason']) ? sanitize_text_field($_POST['reason']) : '';
@@ -183,6 +249,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             wp_die();
         }
 
+        /**
+         * plugins_loaded hook: deletes the stale advanced-cache.php when the stored plugin
+         * version does not match FASTPIXEL_VERSION so init can regenerate it fresh.
+         *
+         * @return void
+         */
         public function maybe_cleanup_ac_file()
         {
             $stored_version = $this->functions->get_option('fastpixel_plugin_version');
@@ -194,6 +266,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             }
         }
 
+        /**
+         * init hook: on version mismatch, runs the diag suite and rewrites advanced-cache.php,
+         * bumping the stored fastpixel_plugin_version on success.
+         *
+         * @return void
+         */
         public function maybe_regenerate_ac_file()
         {
             $stored_version = $this->functions->get_option('fastpixel_plugin_version');
@@ -213,11 +291,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             }
         }
 
+        /**
+         * @return bool True when the current FASTPIXEL_VERSION is in VERSIONS_REQUIRE_PURGE.
+         */
         private function should_purge_on_upgrade(): bool
         {
             return in_array(FASTPIXEL_VERSION, self::VERSIONS_REQUIRE_PURGE, true);
         }
 
+        /**
+         * @return bool True when deactivation was triggered with the "delete cached files" opt-in.
+         */
         private function should_delete_cached_files_on_deactivate(): bool
         {
             if (isset($_GET['fastpixel-delete-cached-files'])) {
@@ -227,11 +311,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             return isset($_GET['fastpixel-action']) && sanitize_text_field($_GET['fastpixel-action']) === 'delete_cached_files';
         }
 
+        /**
+         * @return bool True when deactivation was triggered with the "delete options" opt-in.
+         */
         private function should_delete_options_on_deactivate(): bool
         {
             return isset($_GET['fastpixel-delete-options']) && (bool) absint($_GET['fastpixel-delete-options']);
         }
 
+        /**
+         * Bulk-deletes every fastpixel_* option and matching transients from the options
+         * (and, on multisite, sitemeta) table using LIKE queries with ESCAPE.
+         *
+         * @return void
+         */
         private function delete_fastpixel_options(): void
         {
             global $wpdb;
@@ -246,13 +339,26 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
                 '\\_transient\\_timeout\\_fastpixel\\_%',
             ];
 
-            foreach ($option_patterns as $pattern) {
-                $wpdb->query(
-                    $wpdb->prepare(
-                        "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s ESCAPE '\\\\'",
-                        $pattern
-                    )
-                );
+            $blog_ids = [0];
+            if (is_multisite() && function_exists('get_sites')) {
+                $blog_ids = get_sites(['fields' => 'ids', 'number' => 0]);
+            }
+
+            foreach ($blog_ids as $blog_id) {
+                if ($blog_id) {
+                    switch_to_blog($blog_id);
+                }
+                foreach ($option_patterns as $pattern) {
+                    $wpdb->query(
+                        $wpdb->prepare(
+                            "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s ESCAPE '\\\\'",
+                            $pattern
+                        )
+                    );
+                }
+                if ($blog_id) {
+                    restore_current_blog();
+                }
             }
 
             if (is_multisite() && isset($wpdb->sitemeta)) {

@@ -1,15 +1,42 @@
 <?php
+/**
+ * "Generate advanced-cache.php" admin-post action.
+ *
+ * Rewrites wp-content/advanced-cache.php with the FastPixel add-on file
+ * on demand. Dispatched via `fastpixel-action=fastpixel_generate_ac` and
+ * protected by the `fastpixel_generate_ac` nonce.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Action_Fastpixel_Generate_Ac')) {
+    /**
+     * Concrete action model that regenerates the advanced-cache.php add-on.
+     *
+     * Extends FASTPIXEL_Action_Model; on completion always requests a
+     * redirect back to the referring page.
+     */
     class FASTPIXEL_Action_Fastpixel_Generate_Ac extends FASTPIXEL_Action_Model {
 
-        public function __construct($action_name) 
+        /**
+         * Constructor passes the action name up to the base class.
+         *
+         * @param string $action_name Nonce/action identifier.
+         */
+        public function __construct($action_name)
         {
             parent::__construct($action_name);
         }
+
+        /**
+         * Verifies the fastpixel-nonce request field and, on success, calls
+         * FASTPIXEL_Functions::update_ac_file() to (re)write the drop-in.
+         *
+         * @return void
+         */
         public function do_action()
         {
             //manual nonce validation

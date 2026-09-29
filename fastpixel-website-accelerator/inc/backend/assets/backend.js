@@ -186,6 +186,7 @@ document.addEventListener("DOMContentLoaded", function() {
         const allowNodelay = container.getAttribute('data-allow-nodelay') === '1';
         const rulesLabel = container.getAttribute('data-rules-label') || 'rules';
         let rules = [];
+        let editingIndex = null;
 
         try {
             const parsed = JSON.parse(hidden.value || '[]');
@@ -213,10 +214,16 @@ document.addEventListener("DOMContentLoaded", function() {
         function renderRules() {
             list.innerHTML = '';
             rules = rules.map(normalizeRule).filter(Boolean);
+            if (editingIndex !== null && !rules[editingIndex]) {
+                editingIndex = null;
+            }
             rules.forEach(function(rule, index) {
                 const chip = document.createElement('button');
                 chip.type = 'button';
                 chip.className = 'fastpixel-exclusion-chip fastpixel-exclusion-chip-' + rule.behavior;
+                if (index === editingIndex) {
+                    chip.className += ' fastpixel-exclusion-chip-editing';
+                }
                 chip.setAttribute('data-index', index);
 
                 const type = document.createElement('span');
@@ -231,6 +238,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 const remove = document.createElement('span');
                 remove.className = 'fastpixel-exclusion-chip-remove';
                 remove.textContent = 'x';
+                remove.title = 'Remove';
 
                 chip.appendChild(type);
                 chip.appendChild(value);
@@ -253,11 +261,23 @@ document.addEventListener("DOMContentLoaded", function() {
             if (!nextRule) {
                 return;
             }
-            const exists = rules.some(function(rule) {
-                return rule.type === nextRule.type && rule.value === nextRule.value && rule.behavior === nextRule.behavior;
-            });
-            if (!exists) {
-                rules.push(nextRule);
+            if (editingIndex !== null && rules[editingIndex]) {
+                const duplicate = rules.some(function(rule, idx) {
+                    return idx !== editingIndex && rule.type === nextRule.type && rule.value === nextRule.value && rule.behavior === nextRule.behavior;
+                });
+                if (duplicate) {
+                    rules.splice(editingIndex, 1);
+                } else {
+                    rules[editingIndex] = nextRule;
+                }
+                editingIndex = null;
+            } else {
+                const exists = rules.some(function(rule) {
+                    return rule.type === nextRule.type && rule.value === nextRule.value && rule.behavior === nextRule.behavior;
+                });
+                if (!exists) {
+                    rules.push(nextRule);
+                }
             }
             patternInput.value = '';
             patternInput.focus();
@@ -279,8 +299,38 @@ document.addEventListener("DOMContentLoaded", function() {
             if (!chip) {
                 return;
             }
-            rules.splice(parseInt(chip.getAttribute('data-index'), 10), 1);
+            const index = parseInt(chip.getAttribute('data-index'), 10);
+
+            // Clicking the "x" removes the rule; clicking anywhere else loads it for editing.
+            if (e.target.closest('.fastpixel-exclusion-chip-remove')) {
+                rules.splice(index, 1);
+                if (editingIndex === index) {
+                    editingIndex = null;
+                } else if (editingIndex !== null && index < editingIndex) {
+                    editingIndex -= 1;
+                }
+                renderRules();
+                return;
+            }
+
+            const rule = rules[index];
+            if (!rule) {
+                return;
+            }
+            if (typeInput) {
+                typeInput.value = rule.type;
+            }
+            if (patternInput) {
+                patternInput.value = rule.value;
+            }
+            if (behaviorInput) {
+                behaviorInput.value = rule.behavior;
+            }
+            editingIndex = index;
             renderRules();
+            if (patternInput) {
+                patternInput.focus();
+            }
         });
 
         renderRules();

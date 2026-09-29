@@ -1,22 +1,70 @@
 <?php
+/**
+ * Backend cache-management controller: hooks WordPress content lifecycle
+ * events, exposes the purge/delete admin-post + AJAX endpoints, and drives
+ * the FASTPIXEL_Request client to (re-)fetch pages after invalidation.
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit;
 use FASTPIXEL\FASTPIXEL_Config_Model;
 
 if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
+    /**
+     * FastPixel cache orchestrator.
+     *
+     * Extends FASTPIXEL_Backend_Controller and self-instantiates once at
+     * require time (bottom of file). Wires a long list of WordPress hooks
+     * that invalidate or re-request cached pages when content changes:
+     *  - Post lifecycle: save_post, wp_insert_post, draft_to_publish,
+     *    pending_to_publish, future_to_publish, wp_trash_post,
+     *    pre_post_update.
+     *  - Comment lifecycle: comment_post, transition_comment_status.
+     *  - Term lifecycle: created_term, edit_terms, edited_terms, delete_term.
+     *  - Structural changes: permalink_structure_changed, activated_plugin,
+     *    deactivated_plugin, after_switch_theme, upgrader_process_complete,
+     *    wp_update_nav_menu, update_option_(sidebars_widgets|category_base|
+     *    tag_base|show_on_front|page_on_front|page_for_posts|
+     *    wpb_js_custom_css), add_link/edit_link/delete_link, customize_save.
+     *  - Own hooks it emits: fastpixel/post/*, fastpixel/term/*,
+     *    fastpixel/backend/purged/*, fastpixel/purge_all.
+     *  - Own hooks it consumes: fastpixel/purge/(all|single|url),
+     *    fastpixel/shutdown.
+     *  - Admin endpoints: admin_post_fastpixel_admin_(purge_cache|
+     *    delete_cached|toggle_exclusion), wp_ajax_fastpixel_(purge_cache|
+     *    cache_statuses|delete_cached_files).
+     *
+     * External behaviour: delegates every re-cache HTTP call to
+     * FASTPIXEL_Request (which talks to the FastPixel edge API). Does not
+     * make its own outbound HTTP requests.
+     */
     class FASTPIXEL_Backend_Cache extends FASTPIXEL_Backend_Controller
     {
+        /** @var bool Global debug flag; when true, verbose lines land in FASTPIXEL_DEBUG::log. */
         protected $debug = false;
+        /** @var self|null Singleton instance. */
         protected static $instance;
+        /** @var string Cache directory path. */
         protected $cache_dir;
+        /** @var FASTPIXEL_Config_Model Config accessor used before options are available. */
         protected $config;
+        /** @var int Debounce window (seconds) that swallows repeat purge requests for the same URL. */
         protected $time_to_wait = 5; //need this option to avoid multiple page cache requests
+        /** @var bool Cached `fastpixel_serve_stale` flag. */
         protected $serve_stale = false;
+        /** @var FASTPIXEL_Backend_Functions Shared helpers (cache-status HTML, etc). */
         protected $be_functions;
-        protected $purged_objects_cache = false;
+        /** @var array<int,bool> Idempotency guard: post ids already purged in this request, so each post is purged once. */
+        protected $purged_objects_cache = [];
+        /** @var bool When true, always_purge_urls() runs on fastpixel/shutdown. */
         protected $run_purge_for_custom_urls = false;
 
+        /**
+         * Wire the huge set of content-lifecycle hooks, admin endpoints and
+         * own action bindings described in the class docblock.
+         */
         public function __construct()
         {
             parent::__construct();
@@ -51,10 +99,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     if (!defined('FASTPIXEL_SAVE_POST')) {
                         define('FASTPIXEL_SAVE_POST', true);
                     }
-                    if (!$this->purged_objects_cache) {
-                        $this->purge_post_object($post_id);
-                        $this->purged_objects_cache = true;
-                    }
+                    $this->purge_post_object_once($post_id);
                     do_action('fastpixel/post/published', $post_id); //own hook
                 }
             }, 10, 3);
@@ -76,10 +121,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     return;
                 }
                 if ($post->post_status == 'publish') {
-                    if (!$this->purged_objects_cache) {
-                        $this->purge_post_object($post_id);
-                        $this->purged_objects_cache = true;
-                    }
+                    $this->purge_post_object_once($post_id);
                     do_action('fastpixel/post/inserted', $post_id); //own hook
                 }
             }, 10, 3);
@@ -91,10 +133,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     return;
                 }
                 if (!empty($post) && $post->post_status == 'publish') {
-                    if (!$this->purged_objects_cache) {
-                        $this->purge_post_object($post->ID);
-                        $this->purged_objects_cache = true;
-                    }
+                    $this->purge_post_object_once($post->ID);
                     do_action('fastpixel/post/draft_to_publish', $post->ID); //own hook
                 }
             }, 10, 1);
@@ -106,10 +145,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     return;
                 }
                 if (!empty($post)) {
-                    if (!$this->purged_objects_cache) {
-                        $this->purge_post_object($post->ID);
-                        $this->purged_objects_cache = true;
-                    }
+                    $this->purge_post_object_once($post->ID);
                     do_action('fastpixel/post/pending_to_publish', $post->ID); //own hook
                 }
             }, 10, 1);
@@ -121,10 +157,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     return;
                 }
                 if (!empty($post)) {
-                    if (!$this->purged_objects_cache) {
-                        $this->purge_post_object($post->ID);
-                        $this->purged_objects_cache = true;
-                    }
+                    $this->purge_post_object_once($post->ID);
                     do_action('fastpixel/post/future_to_publish', $post->ID); //own hook
                 }
             }, 10, 1);
@@ -150,19 +183,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }, 10, 2);
 
             add_action('transition_comment_status', function ($new_status, $old_status, $comment) {
-                if (!$this->purged_objects_cache) {
-                    $this->purge_post_object($comment->comment_post_ID);
-                    $this->purged_objects_cache = true;
-                }
+                $this->purge_post_object_once($comment->comment_post_ID);
                 do_action('fastpixel/comment/transition_status', $new_status, $old_status, $comment); //own hook
             }, 10, 3);
             add_action('comment_post', function ($comment_id, $comment_approved, $commentdata) {
                 if ($comment_approved == 1) {
                     $comment = get_comment($comment_id);
-                    if (!$this->purged_objects_cache) {
-                        $this->purge_post_object($comment->comment_post_ID);
-                        $this->purged_objects_cache = true;
-                    }
+                    $this->purge_post_object_once($comment->comment_post_ID);
                     do_action('fastpixel/comment/approved', $comment->comment_post_ID, $comment_approved, $commentdata); //own hook
                 }
             }, 10, 3);
@@ -203,7 +230,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     $term->slug = $args['slug'];
                 }
                 $url = new FASTPIXEL_Url(get_term_link($term));
-                $this->functions->update_post_cache($url->get_url_path(), true);
+                $this->functions->update_post_cache_variants($url->get_url_path(), true);
+                do_action('fastpixel/backend/purged/single/term', $url->get_url());
                 do_action('fastpixel/terms/edited', $term_id, $taxonomy, $args); //own hook
             }, 10, 3);
 
@@ -279,12 +307,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             add_action('edit_form_advanced', [$this, 'post_nonce_field']);
             /*
              * reset cache status for homepage when post is created, updated, edited, deleted
+             * (future_to_publish added in d4ad79b so scheduled posts also refresh the homepage,
+             * the admin_purge_archives bindings added in aa625fa)
              */
             add_action('fastpixel/post/published', [$this, 'purge_homepage_cache'], 10, 1);
             add_action('fastpixel/post/inserted', [$this, 'purge_homepage_cache'], 10, 1);
             add_action('fastpixel/post/draft_to_publish', [$this, 'purge_homepage_cache'], 10, 1);
             add_action('fastpixel/post/pending_to_publish', [$this, 'purge_homepage_cache'], 10, 1);
+            add_action('fastpixel/post/future_to_publish', [$this, 'purge_homepage_cache'], 10, 1);
             add_action('fastpixel/post/trashed', [$this, 'purge_homepage_cache'], 10, 1);
+            add_action('fastpixel/post/published', [$this, 'admin_purge_archives'], 10, 1);
+            add_action('fastpixel/post/inserted', [$this, 'admin_purge_archives'], 10, 1);
+            add_action('fastpixel/post/draft_to_publish', [$this, 'admin_purge_archives'], 10, 1);
+            add_action('fastpixel/post/pending_to_publish', [$this, 'admin_purge_archives'], 10, 1);
+            add_action('fastpixel/post/future_to_publish', [$this, 'admin_purge_archives'], 10, 1);
+            add_action('fastpixel/post/trashed', [$this, 'admin_purge_archives'], 10, 1);
             /*
              * reset cache status when plugins are activated, deactivated, upgraded, theme is changed or upgraded
              */
@@ -320,6 +357,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             add_action('update_option_tag_base', function ($old_value, $value, string $option) {
                 $this->purge_all_with_message_no_request();
             }, 10, 3);  // When tag permalink is updated.
+            add_action('update_option_show_on_front', function ($old_value, $value, string $option) {
+                $this->purge_all_with_message_no_request();
+            }, 10, 3);  // When "Your homepage displays" setting is changed.
+            add_action('update_option_page_on_front', function ($old_value, $value, string $option) {
+                $this->purge_all_with_message_no_request();
+            }, 10, 3);  // When the static front page is changed.
+            add_action('update_option_page_for_posts', function ($old_value, $value, string $option) {
+                $this->purge_all_with_message_no_request();
+            }, 10, 3);  // When the posts page is changed.
+            add_action('update_option_wpb_js_custom_css', function ($old_value, $value, string $option) {
+                $this->purge_all_with_message_no_request();
+            }, 10, 3);  // When WPBakery custom CSS is updated, it affects all pages.
             add_action('add_link', function (int $link_id) {
                 $this->purge_all_with_message_no_request();
             }, 10, 1);  // When a link is added.
@@ -340,6 +389,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             add_action('fastpixel/post/inserted', [$this, 'run_purge_for_custom_urls'], 10);
             add_action('fastpixel/post/draft_to_publish', [$this, 'run_purge_for_custom_urls'], 10);
             add_action('fastpixel/post/pending_to_publish', [$this, 'run_purge_for_custom_urls'], 10);
+            add_action('fastpixel/post/future_to_publish', [$this, 'run_purge_for_custom_urls'], 10);
             add_action('fastpixel/post/trashed', [$this, 'run_purge_for_custom_urls'], 10);
             //TOOD: check if we need always purge on terms actions
             //enabling purge for custom urls on term actions
@@ -353,6 +403,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             add_action('fastpixel/purge/url', [$this, 'purge_cache_by_url']);
         }
 
+        /**
+         * @return self Singleton accessor.
+         */
         public static function get_instance()
         {
             if (empty(self::$instance)) {
@@ -361,10 +414,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return self::$instance;
         }
 
+        /**
+         * Emit the `fastpixel-nonce` (action `fastpixel_edit_post`) field
+         * used by the classic-editor post form to authorize save_post-time
+         * cache purges.
+         *
+         * @return void
+         */
         public function post_nonce_field() {
             wp_nonce_field('fastpixel_edit_post', 'fastpixel-nonce', false);
         }
 
+        /**
+         * Public entry point (also bound to `fastpixel/purge/single`):
+         * purge cache for a WP_Post or WP_Term identified by id/type/etc.
+         *
+         * @param mixed $args Either a raw id or an args array with
+         *                    keys `id`, `type`, `selected_of_type`.
+         * @return bool
+         */
         public function purge_cache_by_id($args = [])
         {
             if (!is_array($args)) {
@@ -406,6 +474,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return $purged;
         }
 
+        /**
+         * Public entry point (also bound to `fastpixel/purge/url`):
+         * invalidate a URL, delete any cached files when serve-stale is
+         * off, then trigger a fresh cache request via FASTPIXEL_Request.
+         *
+         * @param mixed $args Either a URL string or an args array with `url`.
+         * @return bool
+         */
         public function purge_cache_by_url($args = []) {
             $purge_url = '';
             if (is_string($args)) {
@@ -444,7 +520,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }
             do_action('fastpixel/backend/purged/single/by_url', $url->get_url());
             //setting invalidation time
-            $this->functions->update_post_cache($path, true);
+            $this->functions->update_post_cache_variants($path, true);
             //request page cache after invalidation
             if (class_exists('FASTPIXEL\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
                 $requested = $request->cache_request($url->get_url());
@@ -468,6 +544,40 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return true;
         }
 
+        /**
+         * Purges a post only once per request, even if several save hooks fire for it.
+         * Tracked per post, because Avada saves its elements before the page itself
+         * and a single flag made the page skip its purge and never get queued.
+         *
+         * @param int $post_id
+         * @return void
+         */
+        protected function purge_post_object_once($post_id) {
+            $post_id = (int) $post_id;
+            if (!empty($this->purged_objects_cache[$post_id])) {
+                return;
+            }
+            $this->purged_objects_cache[$post_id] = true;
+            $this->purge_post_object($post_id);
+        }
+
+        /**
+         * Core post-purge routine used by the WordPress lifecycle hooks
+         * and by purge_cache_by_id() for WP_Post objects.
+         *
+         * Guards against autosaves, revisions, unpublished posts,
+         * users without edit_post capability (outside cron), excluded
+         * post types and exclusion filters. Deletes cached files when
+         * serve-stale is off, invalidates via update_post_cache_variants(),
+         * then triggers a fresh cache request via FASTPIXEL_Request and
+         * finally purges related taxonomy pages.
+         *
+         * @param int   $post_id
+         * @param array $args
+         * @return bool|null False when skipped or on failure, true on
+         *                   successful re-request, null when the Request
+         *                   client is unavailable.
+         */
         protected function purge_post_object($post_id, $args = []) {
             if ($this->debug) {
                 FASTPIXEL_DEBUG::log('Class FASTPIXEL_Backend_Cache: Action purge_post_object', ['post_id' => $post_id, 'args' => $args]);
@@ -517,7 +627,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                 $this->functions->delete_cached_files($path);
             }
             do_action('fastpixel/backend/purged/single/post', $url->get_url());
-            $this->functions->update_post_cache($path, true);
+            $this->functions->update_post_cache_variants($path, true);
             //request page cache after reset
             if (class_exists('FASTPIXEL\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
                 $requested = $request->cache_request($url->get_url());
@@ -542,6 +652,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }
         }
 
+        /**
+         * Core term-purge routine used by purge_cache_by_id() for WP_Term
+         * objects. Applies exclusion filters, optionally deletes cached
+         * files, invalidates the term URL and triggers a fresh cache
+         * request via FASTPIXEL_Request.
+         *
+         * @param int   $term_id
+         * @param array $args
+         * @return bool|null
+         */
         protected function purge_term_object($term_id, $args = []) {
             //return false if term is empty
             if (empty($term_id) || !is_numeric($term_id)) {
@@ -571,7 +691,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                 }
                 do_action('fastpixel/backend/purged/single/term', $term_link);
                 //setting invalidation time
-                $this->functions->update_post_cache($path, true);
+                $this->functions->update_post_cache_variants($path, true);
                 //request page cache after invalidation
                 if (class_exists('FASTPIXEL\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
                     $requested = $request->cache_request($url->get_url());
@@ -596,6 +716,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }
         }
 
+        /**
+         * Purge every cached page.
+         *
+         * Writes an `invalidated` sentinel file inside the cache directory,
+         * then — unless the `fastpixel/purge_all/do_request` filter is
+         * short-circuited — asks FASTPIXEL_Request to invalidate everything
+         * on the FastPixel edge and probe the pageview status. When
+         * serve-stale is off (and `fastpixel/purge_all/clear_cache_folder`
+         * allows it), the cache directory tree is removed on
+         * `fastpixel/shutdown`.
+         *
+         * @return bool
+         */
         public function purge_all()
         {
             //initializing filesystem
@@ -667,7 +800,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return true;
         }
 
-        public function admin_purge_cache($ajax = false) 
+        /**
+         * `admin_post_fastpixel_admin_purge_cache` handler (and AJAX
+         * variant via admin_ajax_purge_cache()). Validates the
+         * `cache_status_nonce` nonce and required id/type/selected_of_type
+         * parameters, then dispatches to purge_cache_by_url() or
+         * purge_cache_by_id() based on the
+         * `fastpixel/backend/purge/single/reset_type` filter.
+         *
+         * @param bool $ajax When true, echoes a JSON payload and calls
+         *                   wp_die(); when false, redirects.
+         * @return void
+         */
+        public function admin_purge_cache($ajax = false)
         {
             if (!isset($_REQUEST['nonce']) || !wp_verify_nonce(sanitize_text_field($_REQUEST['nonce']), 'cache_status_nonce')) {
                 if ($ajax) {
@@ -758,11 +903,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             wp_redirect(wp_get_referer());
         }
 
+        /**
+         * `wp_ajax_fastpixel_purge_cache` — thin AJAX wrapper around
+         * admin_purge_cache().
+         *
+         * @return void
+         */
         public function admin_ajax_purge_cache()
         {
             $this->admin_purge_cache(true);
         }
 
+        /**
+         * `wp_ajax_fastpixel_cache_statuses` handler used by the posts
+         * table to refresh statuses in-place. Validates the
+         * `cache_status_nonce` nonce and delegates status lookup to the
+         * `fastpixel/status_page/get_statuses` filter chain.
+         *
+         * @return void JSON response.
+         */
         public function admin_ajax_cache_statuses() {
             if (!isset($_POST['nonce']) || !wp_verify_nonce(sanitize_text_field($_POST['nonce']), 'cache_status_nonce')) {
                 echo wp_json_encode(['status' => 'error', 'code' => 'invalid_nonce', 'statusText' => esc_html__('Your session has expired. Please refresh the page.', 'fastpixel-website-accelerator')]);
@@ -801,11 +960,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             wp_die();
         }
 
+        /**
+         * `wp_ajax_fastpixel_delete_cached_files` — thin AJAX wrapper
+         * around admin_delete_cached_files().
+         *
+         * @return void
+         */
         public function admin_ajax_delete_cached_files()
         {
             $this->admin_delete_cached_files(true);
         }
 
+        /**
+         * Turn any URL into the trailing-slash path form used inside the
+         * `fastpixel_exclusions` option.
+         *
+         * @param string $url
+         * @return string
+         */
         protected function normalize_exclusion_path($url)
         {
             $url_obj = new FASTPIXEL_Url($url);
@@ -816,6 +988,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return $path;
         }
 
+        /**
+         * @return string[] Normalized page-exclusion paths from
+         *                  `fastpixel_exclusions`.
+         */
         protected function get_exclusions_list()
         {
             $exclusions = $this->functions->get_option('fastpixel_exclusions');
@@ -830,12 +1006,27 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return $exclusions;
         }
 
+        /**
+         * Persist a page-exclusion list back to the `fastpixel_exclusions`
+         * option and sync it into the advanced-cache config.
+         *
+         * @param string[] $list
+         * @return void
+         */
         protected function save_exclusions_list($list = [])
         {
             $list = array_unique(array_filter($list));
             $this->functions->update_option('fastpixel_exclusions', implode("\r\n", $list));
+            $this->functions->sync_exclusions_to_config();
         }
 
+        /**
+         * `admin_post_fastpixel_admin_toggle_exclusion` handler used by the
+         * per-row "Exclude / Remove exclusion" link on the cache-status
+         * table. Requires manage_options and the `cache_status_nonce` nonce.
+         *
+         * @return void Always exits via wp_safe_redirect().
+         */
         public function admin_toggle_exclusion()
         {
             if (!$this->check_capabilities()) {
@@ -905,6 +1096,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             exit;
         }
 
+        /**
+         * Invalidate the blog/archive page(s) impacted by the given post.
+         *
+         * When the post is a "post": invalidates the home URL when the
+         * front page shows posts, otherwise invalidates the assigned blog
+         * page. For other public post types with an archive, invalidates
+         * the archive URL.
+         *
+         * Called from pre_post_update on status changes and, since aa625fa,
+         * bound to every fastpixel/post/{published,inserted,draft_to_publish,
+         * pending_to_publish,future_to_publish,trashed} action, so updating an
+         * already published post also marks its archive stale. Invalidation
+         * only (no rebuild request); a published post fires both `published`
+         * and `inserted`, so the work runs twice per save (idempotent).
+         *
+         * @param int|null $post_id
+         * @return void
+         */
         public function admin_purge_archives($post_id = null) {
             if (empty($post_id) || !is_numeric($post_id)) {
                 return;
@@ -915,12 +1124,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             if ($post_type === 'post') {
                 if (get_option('show_on_front') === 'posts') {
                     $path = untrailingslashit(preg_replace('/https?:\/\//i', '', home_url()));
-                    $this->functions->update_post_cache($path, true);
+                    $this->functions->update_post_cache_variants($path, true);
+                    do_action('fastpixel/backend/purged/single/by_url', home_url('/'));
                 } else {
                     // if blog page is set then it needs to be reset
-                    $blog_page_id = get_option('page_for_posts');
-                    $blog_url = new FASTPIXEL_Url( (int)$blog_page_id);
-                    $this->functions->update_post_cache($blog_url->get_url_path(), true);
+                    $blog_page_id = (int) get_option('page_for_posts');
+                    //no posts page means there is no archive to reset
+                    if ($blog_page_id <= 0) {
+                        return;
+                    }
+                    $blog_url = new FASTPIXEL_Url($blog_page_id);
+                    $this->functions->update_post_cache_variants($blog_url->get_url_path(), true);
+                    do_action('fastpixel/backend/purged/single/by_url', $blog_url->get_url());
                 }
             } else {
                 $post_types = array_keys(get_post_types(['public' => true, 'has_archive' => true], 'object'));
@@ -929,12 +1144,23 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                     if ($archive_url) {
                         $url = new FASTPIXEL_Url($archive_url);
                         $path = untrailingslashit($url->get_url_path());
-                        $this->functions->update_post_cache($path, true);
+                        $this->functions->update_post_cache_variants($path, true);
+                        do_action('fastpixel/backend/purged/single/by_url', $url->get_url());
                     }
                 }
             }
         }
 
+        /**
+         * Invalidate every public taxonomy archive that lists the post,
+         * skipping internal Polylang taxonomies (which resolve to the
+         * homepage) and, optionally, the caller-supplied `$skip_path`.
+         *
+         * @param int|null    $post_id
+         * @param string|false $skip_path Path to skip (e.g. the URL the
+         *                                caller has just re-cached).
+         * @return void
+         */
         public function admin_purge_taxonomies($post_id = null, $skip_path = false)
         {
             if (empty($post_id) || !is_numeric($post_id)) {
@@ -963,7 +1189,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                                     }
                                     //TODO: check if we need to delete cached files for taxonomies
                                     $this->delete_url_cache($url);
-                                    $this->functions->update_post_cache($path, true);
+                                    $this->functions->update_post_cache_variants($path, true);
                                 }
                             }
                         }
@@ -972,14 +1198,32 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }
         }
 
-        //function that delete cached files and folders when page is unpublished, deleted, renamed etc... 
+        /**
+         * Delete every cached file/folder for the URL wrapped in the
+         * FASTPIXEL_Url object.
+         *
+         * @param FASTPIXEL_Url|null $url
+         * @return bool|false
+         */
+        //function that delete cached files and folders when page is unpublished, deleted, renamed etc...
         public function delete_url_cache($url = null) {
             if (empty($url) || !is_object($url)) {
                 return false;
             }
-            return $this->functions->delete_cached_files($url->get_url_path());
+            $deleted = $this->functions->delete_cached_files($url->get_url_path());
+            do_action('fastpixel/backend/purged/single/by_url', $url->get_url());
+            return $deleted;
         }
 
+        /**
+         * `permalink_structure_changed` handler: rewrite advanced-cache.php
+         * and purge everything when the activation-time diagnostic checks
+         * still pass under the new rules.
+         *
+         * @param string $old Previous permalink structure.
+         * @param string $new New permalink structure.
+         * @return string $new (unchanged) for filter compatibility.
+         */
         //update advanced-cache.php on rewrite rules change
         public function permalinks_change($old, $new)
         {
@@ -992,6 +1236,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return $new;
         }
 
+        /**
+         * `admin_post_fastpixel_admin_delete_cached` handler (and AJAX
+         * variant). Validates `cache_status_nonce`, resolves the target
+         * URL via the `fastpixel/backend/delete/single/permalink` filter
+         * chain, and calls delete_url_cache() to remove the cached files.
+         *
+         * @param bool $ajax When true, echoes JSON and calls wp_die();
+         *                   when false, redirects.
+         * @return void
+         */
         public function admin_delete_cached_files($ajax = false) {
             if (!isset($_REQUEST['nonce']) || !wp_verify_nonce(sanitize_text_field($_REQUEST['nonce']), 'cache_status_nonce')) {
                 if ($ajax) {
@@ -1052,16 +1306,33 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }
         }
 
+        /**
+         * Bound to every fastpixel/post/* hook: mark the homepage as stale
+         * (only when it is not already flagged for re-caching).
+         *
+         * @param int $post_id
+         * @return void
+         */
         public function purge_homepage_cache($post_id) {
             if (function_exists('get_home_url')) {
                 $homepage_url = new FASTPIXEL_Url(get_home_url());
                 $status = $this->functions->check_post_cache_status($homepage_url->get_url());
                 if ($status['need_cache'] == false) {
-                    $this->functions->update_post_cache($homepage_url->get_url_path(), true);
+                    $this->functions->update_post_cache_variants($homepage_url->get_url_path(), true);
+                    do_action('fastpixel/backend/purged/single/by_url', $homepage_url->get_url());
                 }
             }
         }
 
+        /**
+         * `upgrader_process_complete` handler: after a plugin/theme update
+         * that could affect the active site (skipping FastPixel itself),
+         * clear the whole cache without triggering fresh re-cache requests.
+         *
+         * @param \WP_Upgrader $upgrader
+         * @param array        $extra
+         * @return void
+         */
         public function check_upgraded(\WP_Upgrader $upgrader, array $extra)
         {
             if ($this->debug) {
@@ -1095,6 +1366,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             }
         }
 
+        /**
+         * Clear the entire cache without triggering fresh re-cache requests
+         * and without deleting the on-disk cache folder (short-circuits
+         * both fastpixel/purge_all/do_request and
+         * fastpixel/purge_all/clear_cache_folder). Optionally posts a
+         * success flash notice.
+         *
+         * @param bool   $display_message
+         * @param string $message         Optional override for the notice body.
+         * @return bool
+         */
         public function purge_all_with_message_no_request(bool $display_message = true, string $message = '')
         {
             if ($this->debug) {
@@ -1121,10 +1403,32 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             return false;
         }
 
+        /**
+         * Bound to the fastpixel/post/* and fastpixel/term/* actions: flip
+         * the flag so always_purge_urls() runs on fastpixel/shutdown.
+         *
+         * @return void
+         */
         public function run_purge_for_custom_urls() {
             $this->run_purge_for_custom_urls = true;
         }
 
+        /**
+         * `fastpixel/shutdown` handler that walks the
+         * `fastpixel_always_purge_urls` option, resolves each entry to a
+         * FASTPIXEL_Url (via the `fastpixel/backend/always_purge_url`
+         * filter — WPML hooks in), deletes the cached file when
+         * serve-stale is off and marks it stale.
+         *
+         * Since 6fdcf5e each entry is also re-requested through
+         * FASTPIXEL_Request::cache_request() (one synchronous API call per
+         * entry) and flagged as requested on success, mirroring
+         * purge_post_object(). Only entries starting with '/' are used; the
+         * list is split on "\r\n" only. Runs only when
+         * run_purge_for_custom_urls() flipped the flag during this request.
+         *
+         * @return void
+         */
         public function always_purge_urls() {
             //getting urls to purge
             if ($this->run_purge_for_custom_urls) {
@@ -1143,7 +1447,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                         if (!$this->serve_stale) {
                             $this->functions->delete_cached_files($full_url->get_url_path());
                         }
-                        $this->functions->update_post_cache($full_url->get_url_path(), true);
+                        $this->functions->update_post_cache_variants($full_url->get_url_path(), true);
+                        do_action('fastpixel/backend/purged/single/by_url', $full_url->get_url());
+                        //invalidating only marks the page stale, request the rebuild like purge_post_object does
+                        if (class_exists('FASTPIXEL\\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
+                            if ($request->cache_request($full_url->get_url())) {
+                                $this->functions->update_post_cache($full_url->get_url_path(), false, true);
+                            }
+                        }
                     }
                 }
             }

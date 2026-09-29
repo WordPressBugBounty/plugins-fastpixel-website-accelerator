@@ -1,4 +1,31 @@
 <?php
+/**
+ * Help Center tab view (settings page fragment).
+ *
+ * Rendered by FASTPIXEL_Tab_Help_Center
+ * (inc/backend/controllers/tabs/help-center.php) via
+ * FASTPIXEL_UI_Tab::show_view(); $this is the tab controller instance.
+ *
+ * Builds a two-row card grid (top/bottom) from the link definitions
+ * returned by $this->get_links(). Each card shows an icon, title,
+ * description and a call-to-action; the CTA becomes either an external
+ * link (target=_blank) or a chat-trigger <button> when the link's
+ * 'action' is 'open_chat'.
+ *
+ * Expected link array shape (per entry):
+ *   row?: string        - 'top' or 'bottom' (default 'bottom').
+ *   icon: string        - Icon URL.
+ *   title: string       - Card heading.
+ *   description: string - Card body copy.
+ *   button_title?: string - CTA label; falls back to title.
+ *   action?: string     - 'open_chat' turns the CTA into a chat trigger.
+ *   link?: string       - Destination URL for non-chat entries.
+ *
+ * Expected in scope:
+ *   $this - FASTPIXEL_Tab_Help_Center with get_links().
+ *
+ * @package FASTPIXEL
+ */
 namespace FASTPIXEL;
 
 defined('ABSPATH') || exit; ?>
