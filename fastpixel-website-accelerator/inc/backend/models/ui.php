@@ -118,6 +118,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
          *
          * Runs early enough to hook plugins.php action links and set up
          * the onboarding-redirect logic.
+         *
+         * `$_GET['page']` is read once, here, and the `admin_enqueue_scripts`
+         * callback reuses that value: other plugins can change it while the
+         * hook runs, and then backend.js is skipped and the tabs stay hidden.
          */
         public function __construct()
         {
@@ -154,7 +158,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                 add_filter('set-screen-option', [$this, 'save_screen_options'], 10, 3);
             }
             //adding scripts only when page is opened
-            add_action('admin_enqueue_scripts', function () {
+            //using $page from above, $_GET['page'] can be changed by other plugins during this hook
+            add_action('admin_enqueue_scripts', function () use ($page) {
                 // Load notices.js first so the branded notice center exists before backend.js uses it.
                 wp_register_script('fastpixel-backend', FASTPIXEL_PLUGIN_URL . 'inc/backend/assets/backend.js?' . time(), array('jquery-ui-core', 'jquery-ui-tabs', 'fastpixel-notices'), FASTPIXEL_VERSION, false);
                 wp_localize_script('fastpixel-backend', 'fastpixel_backend', [
@@ -163,6 +168,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                     'domain_check_nonce'       => wp_create_nonce('fastpixel-onboarding'),
                     'validate_key_nonce'       => wp_create_nonce('fastpixel-onboarding'),
                     'deactivate_plugin_nonce'  => wp_create_nonce("fastpixel_deactivate_plugin"),
+                    'global_cache_nonce'       => wp_create_nonce('fastpixel-global-cache'),
+                    'global_cache_error_text'  => __('Couldn\'t check the status. Please try again.', 'fastpixel-website-accelerator'),
+                    'global_cache_checking_text' => __('Checking…', 'fastpixel-website-accelerator'),
                     'delete_cached_files_text' => esc_html__('Delete Cached Files', 'fastpixel-website-accelerator'),
                     'delete_cached_files_link' => sprintf('admin-post.php?action=%1$s&nonce=%2$s&post_id=', 'fastpixel_admin_delete_cached', wp_create_nonce('cache_status_nonce')),
                     'cache_now_text'           => esc_html__('Cache Now', 'fastpixel-website-accelerator'),
@@ -181,8 +189,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                     'api_key_invalid_text'     => esc_html__('That API key doesn\'t look right — we\'ll keep your current one active.', 'fastpixel-website-accelerator'),
                 ]);
                 global $pagenow;
-                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- wordpress page is accessed without any nonces, no data is posted.
-                $page = isset($_GET['page']) ? sanitize_key($_GET['page']) : false;
                 if ($pagenow == 'admin.php' && $page && in_array($page, $this->pages)) {
                     //scripts for statistics page
                     if ($page == FASTPIXEL_TEXTDOMAIN . '-settings') {
@@ -458,21 +464,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                     <span class="close"><img src="' . (FASTPIXEL_PLUGIN_URL) . 'icons/close.svg" class="icon"></span>
                 </div>';
 
-            $account_url   = FASTPIXEL_DASHBOARD_HOST . '/login';
+            $account_url   = FASTPIXEL_Functions::utm_link(FASTPIXEL_DASHBOARD_HOST . '/login', 'plugin_header');
             $button_label  = __('FastPixel Account', 'fastpixel-website-accelerator');
             $button_target = '_blank';
             $rate_us_url   = 'https://wordpress.org/support/plugin/fastpixel-website-accelerator/reviews/#new-post';
             $rate_us_label = __('Rate Us', 'fastpixel-website-accelerator');
 
-            $global_cache_status = '';
-            $global_cache = FASTPIXEL_Config_Model::get_instance()->get_option('fastpixel_global_cache');
-            if (is_array($global_cache) && !empty($global_cache['enabled'])) {
-                $global_cache_status = '<span class="global-cache-status">' . esc_html__('Global Cache is active', 'fastpixel-website-accelerator') . '</span>';
-            }
-
             $header .= '<h1><a class="fastpixel-logo-link" href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/', 'plugin_header')) . '" target="_blank" rel="noopener noreferrer"><img src="'.(FASTPIXEL_PLUGIN_URL).'icons/fastpixel-logo.png" class="icon"></a></h1>
             <div class="top-buttons">
-                ' . $global_cache_status . '
                 <a class="header-button rate-us-button" href="' . esc_url($rate_us_url) . '" target="_blank" rel="noopener noreferrer"><svg class="rate-us-star" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="m12 17.275l-4.15 2.5q-.275.175-.575.15t-.525-.2t-.35-.437t-.05-.588l1.1-4.725L3.775 10.8q-.25-.225-.312-.513t.037-.562t.3-.45t.55-.225l4.85-.425l1.875-4.45q.125-.3.388-.45t.537-.15t.537.15t.388.45l1.875 4.45l4.85.425q.35.05.55.225t.3.45t.038.563t-.313.512l-3.675 3.175l1.1 4.725q.075.325-.05.588t-.35.437t-.525.2t-.575-.15z"/></svg><name>' . esc_html($rate_us_label) . '</name></a>
                 <a class="header-button" href="' . esc_url($account_url) . '" target="' . esc_attr($button_target) . '"' . ('_blank' === $button_target ? ' rel="noopener noreferrer"' : '') . '>
                     <i class="fastpixel-icon user"></i><name>' . esc_html($button_label) . '</name>

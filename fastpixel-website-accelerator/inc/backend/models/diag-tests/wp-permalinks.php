@@ -37,8 +37,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Permalinks')) {
         }
 
         /**
-         * Passes when a non-plain permalink structure is configured. On
-         * multisite: auto-passes and hides itself from the diagnostics tab.
+         * Passes when a non-plain permalink structure is configured,
+         * otherwise adds a dismissible notice. On multisite: auto-passes
+         * and hides itself from the diagnostics tab.
          *
          * @return void
          */
@@ -50,7 +51,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Wp_Permalinks')) {
             }
             $structure = get_option('permalink_structure');
             if (empty($structure)) {
-                $this->add_notification_message(esc_html__('FastPixel does not work properly because of the \'plain\' permalinks. Please choose a permalinks structure other than \'plain\'.', 'fastpixel-website-accelerator'), 'error');
+                $this->add_notification_message('<strong>' . esc_html__('Caching is currently inactive: your site uses \'plain\' permalinks.', 'fastpixel-website-accelerator') . '</strong> ' . sprintf(
+                    esc_html__('Please %1$sgo to settings%2$s and choose any permalinks structure other than \'plain\'.', 'fastpixel-website-accelerator'),
+                    '<a href="' . esc_url(admin_url('options-permalink.php')) . '">',
+                    '</a>'
+                ), 'error', true, 'diag-wp-permalinks');
                 return;
             }
             $this->passed = true;

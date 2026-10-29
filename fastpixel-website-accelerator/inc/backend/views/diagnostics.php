@@ -10,6 +10,7 @@
  * Iterates FASTPIXEL_Diag::get_tests_results() to render one row (or
  * one grouped sub-table for array-style tests) per registered
  * diagnostic; the row is styled passed/failed based on the test result.
+ * A last row shows the cache hit ratio from FASTPIXEL_Stats::get_stats().
  * A second table lists plugins detected by
  * FASTPIXEL_Auto_Exclusions::get_active_integrations() so the site
  * owner can see which special integrations are currently applied.
@@ -104,7 +105,15 @@ if (!empty($tests_results) && is_array($tests_results)) : ?>
                     </td>
                 </tr>
             <?php endif;
-        endforeach; ?>
+        endforeach;
+        $stats = FASTPIXEL_Stats::get_instance()->get_stats(); ?>
+            <tr>
+                <td><?php esc_html_e('Cache Hit Ratio', 'fastpixel-website-accelerator'); ?></td>
+                <td><?php
+                    /* translators: 1: hit ratio percentage, 2: cache hits, 3: cache misses, 4: total requests */
+                    echo esc_html(sprintf(__('%1$s%% (%2$s hits, %3$s misses, %4$s requests)', 'fastpixel-website-accelerator'), $stats['hit_ratio'], number_format_i18n($stats['hits']), number_format_i18n($stats['misses']), number_format_i18n($stats['total'])));
+                ?></td>
+            </tr>
         </tbody>
         <tfoot></tfoot>
     </table>

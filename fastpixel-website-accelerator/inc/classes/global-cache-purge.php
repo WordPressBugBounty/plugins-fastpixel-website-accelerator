@@ -14,7 +14,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Global_Cache_Purge')) {
      * A page is purged twice: when its local cache is invalidated, and again when the optimized html
      * arrives, since the first purge landed before the new version existed.
      *
-     * Runs for whatever provider the dashboard reports (Cloudflare, Bunny).
+     * Runs for whatever provider the dashboard reports (Cloudflare, FastPixel CDN).
      */
     class FASTPIXEL_Global_Cache_Purge
     {
@@ -45,25 +45,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Global_Cache_Purge')) {
         }
 
         /**
-         * True when the synced Global Cache state says this site sits behind Bunny, or behind Cloudflare and the dashboard purges it.
+         * True when the synced Global Cache state says this site sits behind FastPixel CDN (`bunny`), or behind Cloudflare and the dashboard purges it.
          */
         public static function is_managed(): bool
         {
-            if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
+            if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
                 return false;
             }
-            $state = FASTPIXEL_Config_Model::get_instance()->get_option('fastpixel_global_cache');
-            if (!is_array($state) || empty($state['enabled'])) {
-                return false;
-            }
-            $provider = $state['provider'] ?? '';
+            $provider = FASTPIXEL_Module_Global_Cache::get_provider();
             if ($provider === 'bunny') {
                 return true;
             }
-            if ($provider === 'cloudflare') {
-                return !empty($state['purged_by_service']);
-            }
-            return false;
+            return $provider === 'cloudflare' && FASTPIXEL_Module_Global_Cache::is_purged_by_service();
         }
 
         /**

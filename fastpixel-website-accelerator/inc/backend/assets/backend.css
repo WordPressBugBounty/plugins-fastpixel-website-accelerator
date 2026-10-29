@@ -150,27 +150,6 @@
     flex: 0 0 auto;
     display: block;
 }
-.fastpixel-website-accelerator-wrap header .top-buttons .global-cache-status {
-    display: inline-flex;
-    align-items: center;
-    color: #0b8a93;
-    background: rgba(26, 189, 202, 0.12);
-    border: 1px solid rgba(26, 189, 202, 0.4);
-    padding: 9px 12px;
-    margin: 4px 8px 4px 4px;
-    border-radius: 6px;
-    font-weight: 700;
-    white-space: nowrap;
-}
-.fastpixel-website-accelerator-wrap header .top-buttons .global-cache-status::before {
-    content: "";
-    height: 8px;
-    width: 8px;
-    margin-right: 7px;
-    border-radius: 50%;
-    background: #1ABDCA;
-    flex: 0 0 auto;
-}
 .fastpixel-website-accelerator-wrap .fastpixel-settings {
     width: 95%;
     display: flex;
@@ -2644,7 +2623,8 @@ body.admin-bar .fastpixel-deactivate-form-active .fastpixel-deactivate-form {
     color: var(--fastpixel-color-accent-dark);
     margin: 0 0 16px;
 }
-.fastpixel-website-accelerator-wrap .fastpixel-cache-size-warning {
+.fastpixel-website-accelerator-wrap .fastpixel-cache-size-warning,
+.fastpixel-website-accelerator-wrap .fastpixel-dashboard-warning {
     display: block;
     margin: 0;
     padding: 10px 12px;
@@ -2652,6 +2632,13 @@ body.admin-bar .fastpixel-deactivate-form-active .fastpixel-deactivate-form {
     color: #8a5a00;
     border-radius: 6px;
     box-sizing: border-box;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-dashboard-warning {
+    margin-bottom: 12px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-dashboard-warning a {
+    color: inherit;
+    font-weight: 600;
 }
 .fastpixel-website-accelerator-wrap .switch_button input[type=checkbox], 
 .fastpixel-website-accelerator-wrap switch input[type=checkbox] {
@@ -3611,4 +3598,350 @@ settinglist.onboard-submit {
     max-width: none;
     display: block;
     box-sizing: border-box;
+}
+
+/* Global Cache card (Pages tab) */
+.fastpixel-website-accelerator-wrap .fastpixel-global-cache {
+    --fastpixel-gc-danger: #b32d2e;
+    margin: 0 0 12px;
+    padding: var(--fastpixel-setting-padding);
+    background: var(--fastpixel-color-surface);
+    border-radius: var(--fastpixel-radius-md);
+    box-sizing: border-box;
+    color: var(--fastpixel-color-accent-dark);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    background: #fff;
+    border: 1px solid var(--fastpixel-color-panel-border);
+    color: var(--fastpixel-color-accent);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-global-cache.is-active .fastpixel-gc-icon {
+    background: var(--fastpixel-color-accent);
+    border-color: var(--fastpixel-color-accent);
+    color: #fff;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-heading {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 20px;
+    color: #1d2327;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: #e8ecee;
+    color: #50575e;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-badge::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-badge.is-active {
+    background: rgba(26, 189, 202, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(26, 189, 202, 0.4);
+    color: var(--fastpixel-color-accent);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-badge.is-missing {
+    background: #fbe3e3;
+    color: var(--fastpixel-gc-danger);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-beta,
+.fastpixel-website-accelerator-wrap .fastpixel-gc-tag {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-beta {
+    background: var(--fastpixel-color-accent);
+    color: #fff;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-tag {
+    background: rgba(26, 189, 202, 0.15);
+    color: var(--fastpixel-color-accent);
+    margin-left: 4px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-provider {
+    font-size: 13px;
+    color: #50575e;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-description {
+    margin: 6px 0 0;
+    font-size: var(--fastpixel-description-font-size);
+    line-height: var(--fastpixel-description-line-height);
+    color: var(--fastpixel-color-accent-dark);
+}
+/* "Check status" and its result work like the Object Cache "Test Connection" */
+.fastpixel-website-accelerator-wrap .fastpixel-gc-check-actions {
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 10px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-check {
+    color: #fff;
+    background: #1ABDCA;
+    border: 0;
+    border-radius: 6px;
+    font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen-Sans,Ubuntu,Cantarell,"Helvetica Neue",sans-serif;
+    font-weight: 700;
+    font-size: 13px;
+    line-height: 1;
+    padding: 10px 14px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.1s ease-in-out;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-check:hover {
+    background: #32d7e5;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-check.is-loading {
+    opacity: 0.8;
+    cursor: wait;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-message {
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--fastpixel-color-accent-dark);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-message[hidden] {
+    display: none;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-message.is-success {
+    color: var(--fastpixel-color-accent);
+    background: rgba(26, 189, 202, 0.12);
+    border: 1px solid rgba(26, 189, 202, 0.4);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-message.is-error {
+    color: #a9652b;
+    background: #fff5eb;
+    border: 1px solid #f1d4b5;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-subtitle {
+    margin: 18px 0 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #1d2327;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 20px 14px;
+    background: #fff;
+    border-radius: var(--fastpixel-radius-md);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: rgba(26, 189, 202, 0.12);
+    color: var(--fastpixel-color-accent);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option-icon svg {
+    width: 18px;
+    height: 18px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option-icon.is-fastpixel img {
+    display: block;
+    width: 34px;
+    height: 34px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option-icon.is-cloudflare {
+    background: #fdeee3;
+    color: #e2701f;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option-title {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #1d2327;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-option-text {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #50575e;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    margin-top: 16px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-global-cache.is-active .fastpixel-gc-actions {
+    margin-left: 58px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 18px;
+    border-radius: var(--fastpixel-radius-sm);
+    background: var(--fastpixel-color-accent);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 700;
+    text-decoration: none;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-button:hover,
+.fastpixel-website-accelerator-wrap .fastpixel-gc-button:focus {
+    background: #32d7e5;
+    color: #fff;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-link {
+    font-weight: 600;
+    color: var(--fastpixel-color-accent);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-deactivate {
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--fastpixel-gc-danger);
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-footnote {
+    margin: 12px 0 0;
+    font-size: 12px;
+    color: #50575e;
+}
+
+/* Global Cache deactivate dialog (top layer, so it sits above #wpadminbar) */
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog {
+    width: min(480px, calc(100vw - 32px));
+    padding: 0;
+    border: 0;
+    border-radius: 14px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+    color: #3c434a;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog-body {
+    padding: 24px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog-head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 14px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog-head h3 {
+    margin: 0;
+    font-size: 18px;
+    color: #1d2327;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    background: #fbe3e3;
+    color: var(--fastpixel-gc-danger, #b32d2e);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog p,
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog li {
+    font-size: 14px;
+    line-height: 1.55;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog ul {
+    margin: 0 0 20px 18px;
+    list-style: disc;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 10px;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-keep {
+    padding: 10px 18px;
+    border: 1px solid #c3c4c7;
+    border-radius: var(--fastpixel-radius-sm);
+    background: #fff;
+    color: #1d2327;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-button.is-danger {
+    background: var(--fastpixel-gc-danger, #b32d2e);
+}
+.fastpixel-website-accelerator-wrap .fastpixel-gc-button.is-danger:hover,
+.fastpixel-website-accelerator-wrap .fastpixel-gc-button.is-danger:focus {
+    background: #8a2424;
+}
+
+@media (max-width: 782px) {
+    .fastpixel-website-accelerator-wrap .fastpixel-gc-head {
+        flex-wrap: wrap;
+    }
+    .fastpixel-website-accelerator-wrap .fastpixel-gc-options {
+        grid-template-columns: 1fr;
+    }
+    .fastpixel-website-accelerator-wrap .fastpixel-global-cache.is-active .fastpixel-gc-actions {
+        margin-left: 0;
+    }
+    .fastpixel-website-accelerator-wrap .fastpixel-gc-check-actions {
+        flex-wrap: wrap;
+        justify-content: flex-start;
+    }
 }

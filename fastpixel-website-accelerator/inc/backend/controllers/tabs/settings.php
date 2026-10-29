@@ -13,7 +13,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
      * "Pages" tab (slug `pages`) — the primary settings tab.
      *
      * Registers a large set of options (serve stale, logged-in cache,
-     * cache-size limit + cron, vary cache + cookies, mobile cache,
+     * the display-only Global Cache card, cache-size limit + cron,
+     * vary cache + cookies, mobile cache,
      * speculation rules + mode + eagerness, URL / cookie / user-agent /
      * parameter / post-type exclusions, always-purge URLs). Self-instantiates
      * at require time. Hooks:
@@ -123,6 +124,22 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                     'label' => $field_title
                 ]
             );
+            //status card only, Global Cache is configured in the FastPixel dashboard, nothing is saved here
+            //not shown on Raidboxes, their customers don't manage Global Cache
+            if (!defined('RB_DASHBOARD_BASE_URL')) {
+                $field_title = esc_html__('Global Cache', 'fastpixel-website-accelerator');
+                add_settings_field(
+                    'fastpixel_global_cache',
+                    $field_title,
+                    [$this, 'field_global_cache_cb'],
+                    FASTPIXEL_TEXTDOMAIN,
+                    'fastpixel_settings_section',
+                    [
+                        'class' => 'fastpixel-settings-form-row',
+                        'label' => $field_title
+                    ]
+                );
+            }
             $field_title = esc_html__('Cache Size Limit', 'fastpixel-website-accelerator');
             add_settings_field(
                 'fastpixel_expired_cleanup',
@@ -298,6 +315,17 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 'label'       => $args['label'],
                 'description' => esc_html__('Display cached pages for logged-in users.', 'fastpixel-website-accelerator')
             ], true);
+        }
+
+        /**
+         * Render the Global Cache status card (no form field: it is set up and removed in the
+         * FastPixel dashboard). See FASTPIXEL_Backend_Functions::get_global_cache_card_html().
+         *
+         * @param array $args Settings API args (unused).
+         * @return void
+         */
+        public function field_global_cache_cb($args) {
+            echo $this->be_functions->get_global_cache_card_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
         }
 
         /**

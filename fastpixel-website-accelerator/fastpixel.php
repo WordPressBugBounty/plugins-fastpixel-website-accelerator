@@ -4,7 +4,7 @@
  * Plugin URI:  https://fastpixel.io
  * Description: Faster WordPress Made Easy – Solve all your website speed problems effortlessly with just a few clicks.
  * Author:      ShortPixel
- * Version:     2.0.0
+ * Version:     2.1.0
  * Text Domain: fastpixel-website-accelerator
  * Domain Path: /languages
  * License:     GPLv2 or later
@@ -35,7 +35,7 @@ defined('ABSPATH') || exit;
  * @package FASTPIXEL
  */
 
-define('FASTPIXEL_VERSION', '2.0.0');
+define('FASTPIXEL_VERSION', '2.1.0');
 define('FASTPIXEL_NAME', 'FastPixel');
 if (!defined('FASTPIXEL_PLUGIN_DIR'))
     define('FASTPIXEL_PLUGIN_DIR', __DIR__);
@@ -76,3 +76,4 @@ if (defined('FASTPIXEL_ADVANCED_CACHE') && defined('FASTPIXEL_PLUGIN_DIR') && !f
     return;
 }
 require_once FASTPIXEL_PLUGIN_DIR . DIRECTORY_SEPARATOR . 'inc' . DIRECTORY_SEPARATOR . 'autoload.php';
+require_once plugin_dir_path(__FILE__) . 'inc/page-fragments-generic.php';

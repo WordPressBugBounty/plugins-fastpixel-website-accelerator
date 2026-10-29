@@ -1756,6 +1756,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
         }
 
         /**
+         * Tells whether wp-config.php still defines WP_CACHE as true.
+         *
+         * @return bool False when it is false, missing, or wp-config.php cannot be read.
+         */
+        public function is_wp_cache_enabled_in_config(): bool
+        {
+            if (empty($this->wp_config_path) || !$this->init_wp_filesystem()) {
+                return false;
+            }
+            global $wp_filesystem;
+            $wp_config_content = $wp_filesystem->get_contents($this->wp_config_path);
+            if (!is_string($wp_config_content) || !preg_match($this->match_regexp, $wp_config_content, $matches)) {
+                return false;
+            }
+            return filter_var($matches[2], FILTER_VALIDATE_BOOLEAN);
+        }
+
+        /**
          * Flips (or inserts) the WP_CACHE define() in wp-config.php.
          *
          * When WP_CACHE already exists, its value is replaced when it disagrees with $var_value.

@@ -85,6 +85,21 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Debug')) {
         }
 
         /**
+         * Writes an error to the PHP error log, even when FASTPIXEL_DEBUG is off.
+         *
+         * @param string $message What went wrong.
+         * @param mixed  $object  Optional value, appended like in log().
+         * @return void
+         */
+        public static function error(string $message, $object = 'undefined'): void
+        {
+            if ($object !== 'undefined') {
+                $message .= ' -> ' . var_export($object, true);
+            }
+            error_log('FASTPIXEL ERROR: ' . $message);
+        }
+
+        /**
          * Helper to rapidly inspect keys from $wp->query_vars.
          * Write to log only if FASTPIXEL_DEBUG is active.
          *

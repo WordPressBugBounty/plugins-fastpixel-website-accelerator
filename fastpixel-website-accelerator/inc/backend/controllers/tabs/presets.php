@@ -30,13 +30,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Presets')) {
         /**
          * Localize the label and localize the presets/settings arrays onto
          * the `fastpixel-backend` script when on the FastPixel settings page.
+         *
+         * `$_GET['page']` is read here and not in the callback, because other
+         * plugins can change it while `admin_enqueue_scripts` runs.
          */
         public function __construct() {
             parent::__construct();
             $this->name = esc_html__('Presets', 'fastpixel-website-accelerator');
-            add_action('admin_enqueue_scripts', function () {
+            $page = isset($_GET['page']) ? sanitize_key($_GET['page']) : false;
+            add_action('admin_enqueue_scripts', function () use ($page) {
                 global $pagenow;
-                $page = isset($_GET['page']) ? sanitize_key($_GET['page']) : false;
                 if ($pagenow == 'admin.php' && $page && in_array($page, [FASTPIXEL_TEXTDOMAIN . '-settings'])) {
                     wp_localize_script('fastpixel-backend', 'fastpixel_preset_settings', $this->get_settings());
                     wp_localize_script('fastpixel-backend', 'fastpixel_presets', $this->get_presets());

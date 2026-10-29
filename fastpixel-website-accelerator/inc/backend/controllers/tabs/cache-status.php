@@ -94,6 +94,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             $panel_style = $show_speedometer ? '' : ' style="display:none;"';
             $top_class = $show_speedometer ? 'fastpixel-top-panels' : 'fastpixel-top-panels fastpixel-no-speedometer';
 
+            echo $this->get_permalinks_warning_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
             echo '<div class="' . esc_attr($top_class) . '">';
             echo '<div class="fastpixel-top-panel fastpixel-pageviews-panel">';
             echo $this->get_pageviews_panel_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
@@ -112,52 +113,35 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
         }
 
         /**
-         * POST to FASTPIXEL_DASHBOARD_HOST/api/get-associated-domain to fetch
-         * the account's pageview usage. Uses the stored `fastpixel_api_key`
-         * option and the current site host.
+         * Warning shown on the dashboard when permalinks are 'plain' and the
+         * user dismissed the admin notice about it, so it can't be missed.
+         *
+         * @return string HTML, or '' when there is nothing to warn about.
+         */
+        public function get_permalinks_warning_html()
+        {
+            $notice_id = 'diag-wp-permalinks';
+            if (!FASTPIXEL_Notices::get_instance()->is_diag_notice_dismissed($notice_id)) {
+                return '';
+            }
+            foreach (FASTPIXEL_Diag::get_instance()->get_notification_messages() as $message) {
+                if (isset($message['id']) && $message['id'] === $notice_id) {
+                    return '<div class="fastpixel-dashboard-warning">' . wp_kses_post($message['text']) . '</div>';
+                }
+            }
+            return '';
+        }
+
+        /**
+         * Fetch the account's pageview usage from the dashboard
+         * (FASTPIXEL_Backend_Functions::get_associated_domain_data(), which
+         * also syncs the Global Cache state).
          *
          * @return array|null Decoded JSON payload or null on failure.
          */
         protected function get_pageviews_data()
         {
-            $functions = FASTPIXEL_Functions::get_instance();
-            $api_key   = (string) $functions->get_option('fastpixel_api_key', '');
-            if (empty($api_key)) {
-                return null;
-            }
-
-            $domain   = (string) parse_url(get_site_url(), PHP_URL_HOST);
-
-            $response = wp_remote_post(FASTPIXEL_DASHBOARD_HOST . '/api/get-associated-domain', [
-                'headers' => [
-                    'Accept'       => 'application/json',
-                    'Content-Type' => 'text/plain',
-                ],
-                'body'    => wp_json_encode(['apikey' => $api_key, 'domain' => $domain]),
-                'timeout' => 10,
-            ]);
-
-            if (is_wp_error($response)) {
-                return null;
-            }
-
-            $response_code = (int) wp_remote_retrieve_response_code($response);
-            if (200 !== $response_code) {
-                FASTPIXEL_Debug::log('[PAGEVIEWS] No data available: unexpected response code', $response_code);
-                FASTPIXEL_Debug::log('[PAGEVIEWS] Response body', substr(wp_remote_retrieve_body($response), 0, 1000));
-                return null;
-            }
-
-            $response_body = wp_remote_retrieve_body($response);
-            $data = json_decode($response_body, true);
-            if (!is_array($data)) {
-                return null;
-            }
-
-            do_action('fastpixel/global_cache/state', $data['globalCache'] ?? null);
-
-            FASTPIXEL_Debug::log('[PAGEVIEWS] Request successful', $domain);
-            return $data;
+            return $this->be_functions->get_associated_domain_data();
         }
 
         /**
@@ -267,10 +251,16 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
          * is first loaded after onboarding.
          *
          * Runs only on the FastPixel settings admin page, requires an API
-         * key, and is guarded by a one-day transient
-         * (`fastpixel_auto_cache_requested`) so it fires only once.
+         * key, and is guarded by the `fastpixel_auto_cache_requested` option,
+         * set before the requests start, so it fires only once (also when the
+         * page is loaded concurrently).
          * Limits itself to the first 50 items via a temporary filter on
          * `fastpixel/status_page/posts_per_page`.
+         *
+         * BUG? (FP#44) the marker is written through FASTPIXEL_Functions::update_option(), which
+         * is a network (sitemeta) option on multisite, while the transient it replaced (cb23791)
+         * was per site. The first subsite whose settings page is opened marks the whole network
+         * as done, so the uncached pages of every other subsite are never auto-requested.
          *
          * @return void
          */
@@ -284,21 +274,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
             }
             
             // Check if we already did this auto-request
-            $transient_key = 'fastpixel_auto_cache_requested';
-            
+            $done_option = 'fastpixel_auto_cache_requested';
+            $functions = FASTPIXEL_Functions::get_instance();
+
             // TEMPORARY-> just for testing: uncomment the line below to force auto-request on every dashboard load (for testing)
-            // delete_transient($transient_key);
-            
-            if (get_transient($transient_key)) {
+            // $functions->delete_option($done_option);
+
+            if ($functions->get_option($done_option)) {
                 return;
             }
 
             // Only run if we have an API key (temp or normal)
-            $functions = FASTPIXEL_Functions::get_instance();
             $api_key = $functions->get_option('fastpixel_api_key', '');
             if (empty($api_key)) {
                 return;
             }
+
+            // Mark as done before the (slow) requests, so concurrent loads of this page don't run it again
+            $functions->update_option($done_option, true);
 
             FASTPIXEL_Debug::log('[CACHE-STATUS] maybe_auto_request_cache: starting auto cache request for uncached pages');
 
@@ -319,8 +312,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
 
             if (empty($items)) {
                 FASTPIXEL_Debug::log('[CACHE-STATUS] maybe_auto_request_cache: no items found');
-                // check it as done even if no items, to avoid checking again
-                set_transient($transient_key, true, DAY_IN_SECONDS);
                 return;
             }
 
@@ -370,9 +361,6 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Cache_Status')) {
                 // small delay...
                 usleep(100000); // 0.1 second
             }
-
-            // Mark as done
-            set_transient($transient_key, true, DAY_IN_SECONDS);
 
             FASTPIXEL_Debug::log('[CACHE-STATUS] maybe_auto_request_cache: completed', [
                 'requested' => $requested_count,

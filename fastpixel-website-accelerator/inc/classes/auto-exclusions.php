@@ -102,7 +102,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Auto_Exclusions')) {
                     ],
                     'context' => 'javascript',
                     'strings' => [],
-                    'regexps' => ['jquery', 'wpforms'],
+                    'regexps' => ['wpforms'],
                 ],
                 'mailpoet' => [
                     'label'   => 'MailPoet',

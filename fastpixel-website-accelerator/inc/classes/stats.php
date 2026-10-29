@@ -25,7 +25,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Stats')) {
      * - `daily_stats.json` - per-day counters, capped to the most recent
      *   30 entries.
      * - `hourly_stats.json` - per-hour counters, capped similarly.
-     * - `stats.lock` - file-based mutex acquired via {@see acquire_lock()}.
+     * - `stats.lock` - flock() target of {@see acquire_lock()}.
      *
      * Registers the `wp_ajax_fastpixel_reset_stats` AJAX handler in the
      * constructor.
@@ -52,8 +52,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Stats')) {
         protected $daily_stats_data = array();
         /** @var array<string,array<string,int>> Hour-key -> counters. */
         protected $hourly_stats_data = array();
-        /** @var int Maximum seconds to wait for or hold the lock. */
-        protected $lock_timeout = 5; // seconds
+        /** @var resource|null Open handle of `stats.lock` while the lock is held. */
+        protected $lock_handle;
+        /** @var float Maximum seconds acquire_lock() waits for the lock. */
+        protected $lock_wait = 0.2;
         /** @var bool True once counters have been read from disk. */
         protected $loaded = false;
 
@@ -104,8 +106,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Stats')) {
          *
          * @return bool True when the event was persisted, false when the lock could not be acquired.
          */
-        public function record_hit() {//error_log('Recording cache hit');
-            $this->record_event('hits');
+        public function record_hit() {
+            return $this->record_event('hits');
         }
 
         /**
@@ -114,7 +116,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Stats')) {
          * @return bool True when the event was persisted, false when the lock could not be acquired.
          */
         public function record_miss() {
-            $this->record_event('misses');
+            return $this->record_event('misses');
         }
 
         /**
@@ -205,8 +207,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Stats')) {
             
             // Try to acquire lock to update the stats
             if ($this->acquire_lock()) {
-                // Load current stats
-                $this->load_stats();
+                // Reload from disk: another request may have written since we last read
+                $this->load_stats(true);
                 
                 // Update global stats
                 if (!isset($this->stats_data[$type])) {
@@ -374,48 +376,39 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Stats')) {
         }
 
         /**
-         * Acquire the mutex protecting the stats files.
+         * Takes an exclusive flock() on `stats.lock`, retrying every 10ms
+         * for up to {@see $lock_wait} seconds.
          *
-         * Spins with 50ms sleeps for up to `lock_timeout` seconds; if the
-         * existing lock file is older than the timeout it is considered
-         * stale and removed. On success creates (touches) the lock file.
-         *
-         * @return bool True if the lock was acquired, false on timeout.
+         * @return bool False if `stats.lock` cannot be opened or stays locked for longer than {@see $lock_wait}.
          */
         protected function acquire_lock() {
+            $this->lock_handle = @fopen($this->lock_file, 'c');
+            if ($this->lock_handle === false) {
+                $this->lock_handle = null;
+                return false;
+            }
             $start_time = microtime(true);
-            
-            // Atomically create the lock file; 'x' fails when it already exists,
-            // so two processes can never both leave this loop holding the lock.
-            $handle = false;
-            while (($handle = @fopen($this->lock_file, 'x')) === false) {
-                // Check if the lock has expired
-                $lock_time = @filemtime($this->lock_file);
-                if ($lock_time && (time() - $lock_time > $this->lock_timeout)) {
-                    @unlink($this->lock_file);
-                } else {
-                    // Wait a bit before trying again
-                    usleep(50000); // 50ms
-                }
-                
-                // Prevent infinite loop
-                if ((microtime(true) - $start_time) > $this->lock_timeout) {
+            while (!flock($this->lock_handle, LOCK_EX | LOCK_NB)) {
+                if ((microtime(true) - $start_time) > $this->lock_wait) {
+                    fclose($this->lock_handle);
+                    $this->lock_handle = null;
                     return false;
                 }
+                usleep(10000); // 10ms
             }
-            
-            fclose($handle);
             return true;
         }
 
         /**
-         * Release the stats mutex by deleting the lock file (if any).
+         * Releases the flock() on `stats.lock` and closes its handle.
          *
          * @return void
          */
         protected function release_lock() {
-            if (file_exists($this->lock_file)) {
-                @unlink($this->lock_file);
+            if ($this->lock_handle) {
+                flock($this->lock_handle, LOCK_UN);
+                fclose($this->lock_handle);
+                $this->lock_handle = null;
             }
         }
 

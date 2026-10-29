@@ -269,7 +269,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
         /**
          * Posts a purge-all request to `<FASTPIXEL_API_HOST>/api/v1/purge_all`
          * using the network/home URL as the site identifier. The payload is
-         * rebuilt via {@see prepare_request_params()} (FP#11 fix), so no data
+         * rebuilt with only the url (FP#11 fix), so no data
          * from a prior request on the singleton can leak in. Bypasses
          * {@see validate()} and posts through {@see do_request()} directly.
          *
@@ -280,7 +280,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             $this->api_url = FASTPIXEL_API_HOST . '/api/v1/purge_all';
             // the site url is what we purge, and do_request() reports the outcome against it
             $this->reset_url = is_multisite() ? network_home_url() : home_url();
-            $this->prepare_request_params();
+            // only the url: the endpoint rejects the enqueue fields with a 400
+            $this->request_data = ['url' => $this->reset_url];
             return $this->do_request();
         }
 

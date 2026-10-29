@@ -80,14 +80,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_CloudFlare_Integration')) {
          */
         public static function is_managed_by_dashboard()
         {
-            if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
+            if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
                 return false;
             }
-            $state = FASTPIXEL_Config_Model::get_instance()->get_option('fastpixel_global_cache');
-            return is_array($state)
-                && !empty($state['enabled'])
-                && !empty($state['purged_by_service'])
-                && ($state['provider'] ?? '') === 'cloudflare';
+            return FASTPIXEL_Module_Global_Cache::get_provider() === 'cloudflare'
+                && FASTPIXEL_Module_Global_Cache::is_purged_by_service();
         }
 
         /**

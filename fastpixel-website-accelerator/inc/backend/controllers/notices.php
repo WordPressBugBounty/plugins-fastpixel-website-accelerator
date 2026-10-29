@@ -78,6 +78,15 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
         }
 
         /**
+         * @param string $notice_id Diag notice id, e.g. `diag-wp-permalinks`.
+         * @return bool Whether the current user dismissed that notice.
+         */
+        public function is_diag_notice_dismissed($notice_id)
+        {
+            return in_array(sanitize_key($notice_id), $this->get_dismissed_diag_notice_ids(), true);
+        }
+
+        /**
          * Append a notice id to the current user's dismissed-diag list.
          *
          * @param string $notice_id

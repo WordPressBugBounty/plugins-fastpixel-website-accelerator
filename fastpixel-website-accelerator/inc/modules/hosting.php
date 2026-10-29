@@ -443,12 +443,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Hosting')) {
         protected function wpengine_purge_url($url) {
             $path = $this->get_url_path($url, true);
             $post_id = url_to_postid($url);
-	    
+
             // 1. Scenario : post
-	    
+
             //url_to_postid() also matches a permalink with extra query args, and purging the post
             //would drop the clean URL instead of the saved one, so require an exact match
-	    
+
             if ($post_id > 0 && $this->paths_match($path, $this->get_url_path((string) get_permalink($post_id), true))) {
                 try {
                     \WpeCommon::purge_varnish_cache($post_id);
@@ -457,9 +457,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Hosting')) {
                 }
                 return;
             }
-	    
+
             // 2. Scenario : non-post
-	    
+
             $identifier = 'fastpixel:' . md5($url);
             $limit_paths = function ($paths, $purge_identifier = null) use ($path, $identifier) {
                 //somebody else's purge keeps its own paths
@@ -549,10 +549,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Hosting')) {
          * Cloudways purge: PURGE request to the local varnish (http://127.0.0.1:8080) with the
          * site Host header; target is '<path[?query]>' for one URL or '<home path>/.*' for all.
          *
-         * BUG? (FP#39) unlike dreamhost_purge() below, no `X-Purge-Method: regex` header is sent.
-         * Varnish setups following the Varnish HTTP Purge / Breeze convention only treat '.*' as a
-         * regex when that header says so, so the purge-all request would evict only a literal
-         * "/.*" object. Needs confirming on a Cloudways server.
+         * BUG? (FP#39, re-scoped 2026-09-25) Cloudways' VCL ignores X-Purge-Method; the HTTP method
+         * decides what is evicted: PURGE bans the WHOLE host whatever the path, URLPURGE evicts one
+         * exact URL (ground truth: Breeze, Cloudways' own plugin, inc/cache/purge-varnish.php).
+         * So the single-URL branch, fired for every saved page, wipes the site's entire varnish
+         * cache. Port 8080 also bypasses Nginx, which adds the X-Real-IP the VCL requires. Breeze
+         * targets <scheme>://127.0.0.1<path> with URLPURGE for one URL and PURGE for all. Adding an
+         * X-Purge-Method header alone (branch fix/fp-39) changes nothing.
          *
          * @param string|false $url Absolute URL, or false for everything.
          * @return void

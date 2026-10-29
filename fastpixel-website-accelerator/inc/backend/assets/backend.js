@@ -110,6 +110,70 @@ document.addEventListener("DOMContentLoaded", function() {
     }
     fastpixelToggleUpgradeBanner();
 
+    // Global Cache card (Pages tab): "Check status" re-syncs the state from the dashboard and
+    // swaps in the re-rendered card; "Deactivate…" opens a confirmation leading to the dashboard.
+    jQuery(document).on('click', '[data-fastpixel-gc-check]', function() {
+        const $button = jQuery(this);
+        const $card = $button.closest('#fastpixel-global-cache');
+        const $message = $card.find('.fastpixel-gc-message');
+        if ($button.prop('disabled') || typeof fastpixel_backend === 'undefined') {
+            return;
+        }
+        const label = $button.text();
+        $message.text('').removeClass('is-success is-error').attr('hidden', true);
+        $button.prop('disabled', true).addClass('is-loading').text(fastpixel_backend.global_cache_checking_text);
+        jQuery.ajax({
+            url: fastpixel_backend.ajax_url,
+            type: 'POST',
+            data: {
+                action: 'fastpixel_global_cache_check_status',
+                nonce: fastpixel_backend.global_cache_nonce
+            },
+            success: function(response) {
+                if (response && response.success && response.data && response.data.html) {
+                    $card.replaceWith(response.data.html);
+                    return;
+                }
+                fastpixelShowGlobalCacheError($card, $message, response);
+            },
+            error: function(xhr) {
+                fastpixelShowGlobalCacheError($card, $message, xhr.responseJSON);
+            },
+            complete: function() {
+                // only reached on the old card when it was not replaced
+                $button.prop('disabled', false).removeClass('is-loading').text(label);
+            }
+        });
+    });
+
+    function fastpixelShowGlobalCacheError($card, $message, response) {
+        const text = response && response.data && response.data.message ? response.data.message : fastpixel_backend.global_cache_error_text;
+        $message.text(text).removeClass('is-success').addClass('is-error').removeAttr('hidden');
+        // a failed check of a site that isn't set up shows "Not set up" in red, same as a check that says so
+        $card.find('.fastpixel-gc-badge:not(.is-active)').addClass('is-missing');
+    }
+
+    jQuery(document).on('click', '[data-fastpixel-gc-deactivate]', function() {
+        const dialog = jQuery(this).closest('#fastpixel-global-cache').find('.fastpixel-gc-dialog').get(0);
+        if (dialog && typeof dialog.showModal === 'function') {
+            dialog.showModal();
+        }
+    });
+
+    jQuery(document).on('click', '[data-fastpixel-gc-close]', function() {
+        const dialog = jQuery(this).closest('.fastpixel-gc-dialog').get(0);
+        if (dialog) {
+            dialog.close();
+        }
+    });
+
+    // a click on the backdrop lands on the dialog element itself
+    jQuery(document).on('click', '.fastpixel-gc-dialog', function(event) {
+        if (event.target === this) {
+            this.close();
+        }
+    });
+
     function fastpixelSetAssetExclusionsDisabled(container, disabled) {
         const hidden = container.querySelector('[data-fastpixel-exclusion-rules]');
         const typeInput = container.querySelector('[data-fastpixel-exclusion-type]');

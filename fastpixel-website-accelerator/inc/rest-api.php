@@ -93,13 +93,13 @@ gwIDAQAB
             register_rest_route(FASTPIXEL_TEXTDOMAIN . '/v1', '/stats', [
                 'methods'             => 'GET',
                 'callback'            => [$this, 'get_stats'],
-                'permission_callback' => '__return_true'
+                'permission_callback' => function () { return current_user_can('manage_options'); }
             ]);
 
             register_rest_route(FASTPIXEL_TEXTDOMAIN . '/v1', '/stats/reset', [
                 'methods'             => 'POST',
                 'callback'            => [$this, 'reset_stats'],
-                'permission_callback' => '__return_true'
+                'permission_callback' => function () { return current_user_can('manage_options'); }
             ]);
         }
 
@@ -127,8 +127,8 @@ gwIDAQAB
          *
          * @param array $parameters Optimizer callback body: {url, html, headers, css,
          *                          encoding, settings, isMobile, ...}.
-         * @return true|false|WP_REST_Response True on success, false on transient failure,
-         *                                     WP_REST_Response(400) when the URL is excluded.
+         * @return WP_REST_Response 200 {status: ok} on success, 400 with the failure reason
+         *                          in body_response ("Request data processing failed (save_file): ...").
          */
         protected function save_files($parameters) // $url, $html, $headers, $css
         {
@@ -137,7 +137,7 @@ gwIDAQAB
                 if ($this->debug) {
                     FASTPIXEL_Debug::log('REST API: skipping files save for /__fastpixel/ path');
                 }
-                return true;
+                return new WP_REST_Response(['status' => 'ok'], 200);
             }
 
             //exclusion check moved here to have less duplicate code
@@ -152,14 +152,14 @@ gwIDAQAB
                 if ($this->debug) {
                     FASTPIXEL_Debug::log('WP REST API RESPONSE 400: page is excluded from cache');
                 }
-                return false;
+                return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (save_file): URL ' . $parameters['url'] . ' is excluded from cache, existing cached files were deleted'], 400);
             }
 
             if ($this->functions->has_vary_cache_configuration() && $vary_key === '') {
                 if ($this->debug) {
                     FASTPIXEL_Debug::log('REST API: skipping vary cache save because varyKey could not be resolved safely');
                 }
-                return false;
+                return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (save_file): vary cache is enabled but varyKey could not be resolved from the request data'], 400);
             }
 
             $path = $this->functions->check_path($parameters['url'], $vary_key, $is_mobile);
@@ -167,7 +167,7 @@ gwIDAQAB
                 if ($this->debug) {
                     FASTPIXEL_Debug::log('REST API: skipping files save because no path returned');
                 }
-                return false;
+                return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (save_file): cache directory for URL ' . $parameters['url'] . ' could not be resolved or created (check permissions of ' . $cache_dir . ')'], 400);
             }
             $modified_time = time(); // Make sure modified time is consistent.
 
@@ -186,14 +186,14 @@ gwIDAQAB
                         if ($this->debug) {
                             FASTPIXEL_Debug::log('REST API: error occurred while base64 decoding gzipped HTML content');
                         }
-                        return false;
+                        return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (save_file): html parameter is not valid base64 (encoding: gzip)'], 400);
                     }
                     $decompressed = gzdecode($decoded);
                     if ($decompressed === false) {
                         if ($this->debug) {
                             FASTPIXEL_Debug::log('REST API: error occurred while gzdecode decompressing HTML content');
                         }
-                        return false;
+                        return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (save_file): html parameter could not be gzip-decompressed after base64 decoding (encoding: gzip)'], 400);
                     }
                     $parameters['html'] = $decompressed;
                 }
@@ -258,7 +258,7 @@ gwIDAQAB
             }
 
             do_action('fastpixel/cachefiles/saved', $parameters['url'], $vary_key, $is_mobile);
-            return true;
+            return new WP_REST_Response(['status' => 'ok'], 200);
         }
 
         /**
@@ -427,11 +427,7 @@ gwIDAQAB
             if ($this->debug) {
                 FASTPIXEL_DEBUG::log('WP REST API RESPONSE 200 OK');
             }
-            if ($this->save_files($parameters)) {
-                return new WP_REST_Response(['status' => 'ok'], 200);
-            } else {
-                return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed'], 400);
-            }
+            return $this->save_files($parameters);
         }
 
         /**
@@ -446,7 +442,8 @@ gwIDAQAB
 
         /**
          * POST /v1/gzip. Connectivity probe used to detect proxies that strip or corrupt
-         * gzipped bodies; returns 200 when the body was decodable, 400 otherwise.
+         * gzipped bodies; returns 200 when the body was decodable, 400 otherwise, with the
+         * reason (empty body, invalid JSON / wrong Content-Type, empty payload) in body_response.
          *
          * @param WP_REST_Request $request
          * @return WP_REST_Response
@@ -456,7 +453,13 @@ gwIDAQAB
             if (!empty($data)) {
                 return new WP_REST_Response(['status' => 'ok'], 200);
             }
-            return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed'], 400);
+            if ($request->get_body() === '') {
+                return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (gzip): request body is empty (a proxy may have stripped the gzipped body)'], 400);
+            }
+            if ($data === null) {
+                return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (gzip): request body is not valid JSON or Content-Type is not application/json (Content-Type: ' . $request->get_header('content-type') . ', Content-Encoding: ' . $request->get_header('content-encoding') . '; a proxy may have corrupted the gzipped body)'], 400);
+            }
+            return new WP_REST_Response(['status' => 400, 'response' => 'Bad Request', 'body_response' => 'Request data processing failed (gzip): decoded JSON payload is empty'], 400);
         }
 
         /**

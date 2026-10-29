@@ -166,39 +166,77 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
          * Plugin deactivation callback.
          *
          * Optionally clears the cache directory (when ?fastpixel-delete-cached-files=1 or
-         * ?fastpixel-action=delete_cached_files is present) and the FastPixel options
+         * ?fastpixel-action=delete_cached_files is present; see delete_cache_dir(), a failure
+         * there does not stop the rest of the teardown) and the FastPixel options
          * (?fastpixel-delete-options=1), removes advanced-cache.php, disables the
          * object-cache drop-in, flips WP_CACHE off in wp-config.php, and clears the
-         * cache cleanup cron schedule.
+         * cache cleanup cron schedule. The cache directory is cleared last, so a slow
+         * deletion cannot keep the drop-in active.
          *
          * @return void
          */
         public function deactivate()
         {
+            $ac_file = $this->functions->get_ac_file_path();
+            if (file_exists($ac_file)) {
+                wp_delete_file($ac_file);
+                clearstatcache(true, $ac_file);
+                if (file_exists($ac_file)) {
+                    FASTPIXEL_Debug::error('Deactivate: advanced-cache.php could not be deleted', $ac_file);
+                }
+            }
+            if (!$this->functions->disable_object_cache_dropin()) {
+                FASTPIXEL_Debug::error('Deactivate: object-cache.php drop-in could not be disabled', $this->functions->get_object_cache_last_error());
+            }
+            //disabling WP_CACHE on deactivate
+            $this->functions->update_config_file(false);
+            if ($this->functions->is_wp_cache_enabled_in_config()) {
+                FASTPIXEL_Debug::error('Deactivate: WP_CACHE could not be turned off in wp-config.php', $this->functions->get_wp_config_path());
+            }
+            if (class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
+                FASTPIXEL_Cache_Cleanup::clear_schedule();
+            }
+
             if (class_exists('FASTPIXEL\FASTPIXEL_Request')) {
                 FASTPIXEL_Request::get_instance()->probe_pageviews_status();
-            }
-            //checking if user want to delete cached files
-            if ($this->should_delete_cached_files_on_deactivate()) {
-                //initializing filesystem
-                global $wp_filesystem;
-                //deleting cache dir recursively
-                $wp_filesystem->rmdir($this->functions->get_cache_dir(), true);
             }
 
             if ($this->should_delete_options_on_deactivate()) {
                 $this->delete_fastpixel_options();
             }
 
-            if (file_exists($this->functions->get_ac_file_path())) {
-                $res = wp_delete_file($this->functions->get_ac_file_path());
+            //checking if user want to delete cached files
+            if ($this->should_delete_cached_files_on_deactivate()) {
+                $this->delete_cache_dir();
             }
-            $this->functions->disable_object_cache_dropin();
-            //disabling WP_CACHE on deactivate
-            $this->functions->update_config_file(false);
-            if (class_exists('FASTPIXEL\FASTPIXEL_Cache_Cleanup')) {
-                FASTPIXEL_Cache_Cleanup::clear_schedule();
+        }
+
+        /**
+         * Recursively deletes the cache directory through WP_Filesystem, for deactivate().
+         *
+         * Sets up $wp_filesystem first, since it isn't ready yet on deactivation.
+         * Failures are logged, not fatal, so deactivate() still finishes its cleanup.
+         *
+         * @return bool True when the cache directory was deleted (or did not exist).
+         */
+        private function delete_cache_dir(): bool
+        {
+            global $wp_filesystem;
+            $cache_dir = $this->functions->get_cache_dir();
+            if (empty($wp_filesystem)) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+                // false when the transport could not connect (e.g. FTP without credentials):
+                // $wp_filesystem is then set but unusable
+                if (!WP_Filesystem()) {
+                    FASTPIXEL_Debug::log('Deactivate: WP_Filesystem initialization failed, cache directory not deleted', $cache_dir);
+                    return false;
+                }
             }
+            if (!$wp_filesystem->rmdir($cache_dir, true)) {
+                FASTPIXEL_Debug::log('Deactivate: cache directory could not be deleted', $cache_dir);
+                return false;
+            }
+            return true;
         }
 
         /**

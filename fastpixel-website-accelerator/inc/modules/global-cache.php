@@ -20,12 +20,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
         const OPTION = 'fastpixel_global_cache';
 
         protected $debug = false;
-        protected $config;
         protected $functions;
 
         public function __construct() {
             $this->debug     = defined('FASTPIXEL_DEBUG') && (FASTPIXEL_DEBUG & FASTPIXEL_Debug::FLAG_FRONT);
-            $this->config    = FASTPIXEL_Config_Model::get_instance();
             $this->functions = FASTPIXEL_Functions::get_instance();
             parent::__construct();
         }
@@ -46,22 +44,30 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
         /**
          * @return array the last synced Global Cache state, empty when never synced
          */
-        protected function get_state(): array {
-            $state = $this->config->get_option(self::OPTION);
+        public static function get_state(): array {
+            $state = FASTPIXEL_Config_Model::get_instance()->get_option(self::OPTION);
             return is_array($state) ? $state : [];
         }
 
-        public function is_active(): bool {
-            $state = $this->get_state();
+        public static function is_active(): bool {
+            $state = self::get_state();
             return !empty($state['enabled']);
+        }
+
+        /**
+         * @return string the dashboard's provider ('cloudflare', or 'bunny' for FastPixel CDN), '' while not active or unknown
+         */
+        public static function get_provider(): string {
+            $state = self::get_state();
+            return !empty($state['enabled']) && !empty($state['provider']) ? (string) $state['provider'] : '';
         }
 
         /**
          * True when the dashboard purges the edge itself, which is what makes the plugin's own
          * Cloudflare integration stand down.
          */
-        public function is_purged_by_service(): bool {
-            $state = $this->get_state();
+        public static function is_purged_by_service(): bool {
+            $state = self::get_state();
             return !empty($state['enabled']) && !empty($state['purged_by_service']);
         }
 
@@ -117,11 +123,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
          * @return string the Cache-Control value, or '' when the dashboard has not supplied one
          */
         protected function build_cache_control(): string {
-            $state = $this->get_state();
             //only Cloudflare takes its edge lifetime from these headers, other providers keep the one set dashboard-side
-            if (empty($state['enabled']) || ($state['provider'] ?? '') !== 'cloudflare') {
+            if (self::get_provider() !== 'cloudflare') {
                 return '';
             }
+            $state = self::get_state();
 
             $s_maxage = isset($state['s_maxage']) ? (int) $state['s_maxage'] : 0;
             $max_age  = isset($state['max_age']) ? (int) $state['max_age'] : 0;
@@ -145,6 +151,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
         /**
          * Normalises the dashboard response. Cache-Control values are kept only when it sent them: an
          * older dashboard answers with just {configured: bool}, which means "no header".
+         * Writes to the current Config_Model instance, the same one the static readers use.
          */
         public function store_state($data): void {
             if (!is_array($data) || !array_key_exists('configured', $data)) {
@@ -165,11 +172,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Module_Global_Cache')) {
                 $state['stale_while_revalidate'] = isset($cc['stale_while_revalidate']) ? (int) $cc['stale_while_revalidate'] : 0;
             }
 
-            $previous = $this->get_state();
-            $this->config->set_option(self::OPTION, $state);
+            $previous = self::get_state();
+            $config   = FASTPIXEL_Config_Model::get_instance();
+            $config->set_option(self::OPTION, $state);
             //save_file() fires fastpixel/settings/config/save, which is where save_fastpixel_config()
             //below flips the module on or off to match what we just stored
-            $this->config->save_file();
+            $config->save_file();
 
             if (($previous['enabled'] ?? false) !== $configured) {
                 FASTPIXEL_Debug::log('[GLOBAL CACHE] state changed, enabled =', $configured ? 'yes' : 'no');

@@ -745,6 +745,157 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
         {
             echo '<button class="save-button" name="settings-submit"><i class="fastpixel-icon save"></i>' . esc_html__('Save Settings', 'fastpixel-website-accelerator') . '</button>';
         }
+
+        /**
+         * POST to FASTPIXEL_DASHBOARD_HOST/api/get-associated-domain with the stored API key and
+         * the site host. The answer carries the pageview usage and the Global Cache state; the
+         * latter is handed to `fastpixel/global_cache/state`, which stores it (see
+         * FASTPIXEL_Module_Global_Cache::store_state()).
+         *
+         * @return array|null Decoded JSON payload, null without an API key or on any failure.
+         */
+        public function get_associated_domain_data()
+        {
+            $api_key = (string) $this->functions->get_option('fastpixel_api_key', '');
+            if (empty($api_key)) {
+                return null;
+            }
+
+            $domain = (string) parse_url(get_site_url(), PHP_URL_HOST);
+
+            $response = wp_remote_post(FASTPIXEL_DASHBOARD_HOST . '/api/get-associated-domain', [
+                'headers' => [
+                    'Accept'       => 'application/json',
+                    'Content-Type' => 'text/plain',
+                ],
+                'body'    => wp_json_encode(['apikey' => $api_key, 'domain' => $domain]),
+                'timeout' => 10,
+            ]);
+
+            if (is_wp_error($response)) {
+                FASTPIXEL_Debug::log('[ASSOCIATED DOMAIN] Request failed', $response->get_error_message());
+                return null;
+            }
+
+            $response_code = (int) wp_remote_retrieve_response_code($response);
+            if (200 !== $response_code) {
+                FASTPIXEL_Debug::log('[ASSOCIATED DOMAIN] No data available: unexpected response code', $response_code);
+                FASTPIXEL_Debug::log('[ASSOCIATED DOMAIN] Response body', substr(wp_remote_retrieve_body($response), 0, 1000));
+                return null;
+            }
+
+            $data = json_decode(wp_remote_retrieve_body($response), true);
+            if (!is_array($data)) {
+                return null;
+            }
+
+            do_action('fastpixel/global_cache/state', $data['globalCache'] ?? null);
+
+            FASTPIXEL_Debug::log('[ASSOCIATED DOMAIN] Request successful', $domain);
+            return $data;
+        }
+
+        /**
+         * Build the Global Cache card shown on the Pages tab, from the last synced state
+         * (read through FASTPIXEL_Module_Global_Cache). Global Cache is set up and removed in the
+         * FastPixel dashboard only, so the card links there: "not set up" lists the two setup
+         * routes, "active" offers Manage plus a Deactivate confirmation that also leads there.
+         * Both states link to the Global Cache KB article (setup guide).
+         * The "Check status" button re-syncs the state (`fastpixel_global_cache_check_status`
+         * AJAX), and the response replaces the card with a fresh render of this method.
+         *
+         * @param string $message Optional status shown next to "Check status", as on the Object Cache "Test Connection" (already plain text).
+         * @param bool   $checked True right after "Check status": a "Not set up" answer (badge and status line) is then shown in red, an "Active" status line in blue.
+         * @return string
+         */
+        public function get_global_cache_card_html($message = '', $checked = false)
+        {
+            $active    = FASTPIXEL_Module_Global_Cache::is_active();
+            $provider  = FASTPIXEL_Module_Global_Cache::get_provider();
+            $dash_url  = FASTPIXEL_Functions::utm_link(FASTPIXEL_DASHBOARD_HOST . '/associated-domains', 'global_cache');
+            $guide_url = FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/global-cache/', 'global_cache');
+
+            $icon_globe = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+            $icon_cloud = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 10.5 3.75 3.75 0 0 0 7 18z"/></svg>';
+            $icon_ext   = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+            $icon_warn  = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.3 3.9 2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>';
+            $new_tab    = ' target="_blank" rel="noopener noreferrer"';
+
+            $provider_labels = [
+                'cloudflare' => __('Cloudflare', 'fastpixel-website-accelerator'),
+                'bunny'      => __('FastPixel CDN', 'fastpixel-website-accelerator'),
+            ];
+
+            $html  = '<div id="fastpixel-global-cache" class="fastpixel-global-cache' . ($active ? ' is-active' : ' is-inactive') . '">';
+            $html .= '<div class="fastpixel-gc-head">';
+            $html .= '<span class="fastpixel-gc-icon">' . $icon_globe . '</span>';
+            $html .= '<div class="fastpixel-gc-heading">';
+            $html .= '<div class="fastpixel-gc-title-row">';
+            $html .= '<h3 class="fastpixel-gc-title">' . esc_html__('Global Cache', 'fastpixel-website-accelerator') . '</h3>';
+            if ($active) {
+                $html .= '<span class="fastpixel-gc-badge is-active">' . esc_html__('Active', 'fastpixel-website-accelerator') . '</span>';
+                if (isset($provider_labels[$provider])) {
+                    /* translators: %s: Global Cache provider, e.g. Cloudflare */
+                    $html .= '<span class="fastpixel-gc-provider">' . esc_html(sprintf(__('via %s', 'fastpixel-website-accelerator'), $provider_labels[$provider])) . '</span>';
+                }
+            } else {
+                $html .= '<span class="fastpixel-gc-badge' . ($checked ? ' is-missing' : '') . '">' . esc_html__('Not set up', 'fastpixel-website-accelerator') . '</span>';
+                $html .= '<span class="fastpixel-gc-beta">' . esc_html__('Beta', 'fastpixel-website-accelerator') . '</span>';
+            }
+            $html .= '</div>';
+            if ($active) {
+                $html .= '<p class="fastpixel-gc-description">' . esc_html__('Your public pages are cached at the edge and served from CDN locations close to your visitors. Logged-in users, carts and checkouts still load live from your server.', 'fastpixel-website-accelerator') . '</p>';
+            } else {
+                $html .= '<p class="fastpixel-gc-description">' . esc_html__('Edge caching for your site: cached pages are served from CDN locations closest to each visitor. Logged-in users, carts, checkouts and forms keep loading live from your site.', 'fastpixel-website-accelerator') . '</p>';
+            }
+            $html .= '</div>';
+            $html .= '<div class="fastpixel-gc-check-actions">';
+            $html .= '<span class="fastpixel-gc-message' . ($checked ? ($active ? ' is-success' : ' is-error') : '') . '" aria-live="polite"' . ($message === '' ? ' hidden' : '') . '>' . esc_html($message) . '</span>';
+            $html .= '<button type="button" class="fastpixel-gc-check" data-fastpixel-gc-check>' . esc_html__('Check status', 'fastpixel-website-accelerator') . '</button>';
+            $html .= '</div>';
+            $html .= '</div>';
+
+            if ($active) {
+                $html .= '<div class="fastpixel-gc-actions">';
+                $html .= '<a class="fastpixel-gc-button" href="' . esc_url($dash_url) . '"' . $new_tab . '>' . esc_html__('Manage in dashboard', 'fastpixel-website-accelerator') . $icon_ext . '</a>';
+                $html .= '<a class="fastpixel-gc-link" href="' . esc_url($guide_url) . '"' . $new_tab . '>' . esc_html__('Read the setup guide', 'fastpixel-website-accelerator') . '</a>';
+                $html .= '<button type="button" class="fastpixel-gc-deactivate" data-fastpixel-gc-deactivate>' . esc_html__('Deactivate…', 'fastpixel-website-accelerator') . '</button>';
+                $html .= '</div>';
+
+                $html .= '<dialog class="fastpixel-gc-dialog" aria-labelledby="fastpixel-gc-dialog-title"><div class="fastpixel-gc-dialog-body">';
+                $html .= '<div class="fastpixel-gc-dialog-head"><span class="fastpixel-gc-dialog-icon">' . $icon_warn . '</span>';
+                $html .= '<h3 id="fastpixel-gc-dialog-title">' . esc_html__('Deactivate Global Cache?', 'fastpixel-website-accelerator') . '</h3></div>';
+                $html .= '<p>' . esc_html__('Global Cache is managed from your FastPixel dashboard, so that\'s where you turn it off. We\'ll take you there now.', 'fastpixel-website-accelerator') . '</p>';
+                $html .= '<ul>';
+                $html .= '<li>' . esc_html__('Your FastPixel page cache stays on — only the edge caching layer goes away.', 'fastpixel-website-accelerator') . '</li>';
+                $html .= '<li>' . esc_html__('Visitors will load pages from your server again, so they may load a bit slower for people far away.', 'fastpixel-website-accelerator') . '</li>';
+                $html .= '</ul>';
+                $html .= '<div class="fastpixel-gc-dialog-actions">';
+                $html .= '<button type="button" class="fastpixel-gc-keep" data-fastpixel-gc-close>' . esc_html__('Keep it active', 'fastpixel-website-accelerator') . '</button>';
+                $html .= '<a class="fastpixel-gc-button is-danger" href="' . esc_url($dash_url) . '"' . $new_tab . ' data-fastpixel-gc-close>' . esc_html__('Deactivate in dashboard', 'fastpixel-website-accelerator') . $icon_ext . '</a>';
+                $html .= '</div>';
+                $html .= '</div></dialog>';
+            } else {
+                $html .= '<p class="fastpixel-gc-subtitle">' . esc_html__('Two ways to set it up — you choose in the dashboard', 'fastpixel-website-accelerator') . '</p>';
+                $html .= '<div class="fastpixel-gc-options">';
+                $html .= '<div class="fastpixel-gc-option"><span class="fastpixel-gc-option-icon is-cloudflare">' . $icon_cloud . '</span><div>';
+                $html .= '<p class="fastpixel-gc-option-title">' . esc_html__('Cloudflare', 'fastpixel-website-accelerator') . ' <span class="fastpixel-gc-tag">' . esc_html__('Easiest', 'fastpixel-website-accelerator') . '</span></p>';
+                $html .= '<p class="fastpixel-gc-option-text">' . esc_html__('Already on Cloudflare? Just add a Cloudflare API token in your FastPixel dashboard.', 'fastpixel-website-accelerator') . '</p>';
+                $html .= '</div></div>';
+                $html .= '<div class="fastpixel-gc-option"><span class="fastpixel-gc-option-icon is-fastpixel"><img src="' . esc_url(FASTPIXEL_PLUGIN_URL . 'icons/FastPixel-Happy.svg') . '" alt="" width="34" height="34" /></span><div>';
+                $html .= '<p class="fastpixel-gc-option-title">' . esc_html__('FastPixel CDN', 'fastpixel-website-accelerator') . '</p>';
+                $html .= '<p class="fastpixel-gc-option-text">' . esc_html__('119+ locations worldwide. You\'ll add two DNS records at your domain provider.', 'fastpixel-website-accelerator') . '</p>';
+                $html .= '</div></div>';
+                $html .= '</div>';
+                $html .= '<div class="fastpixel-gc-actions">';
+                $html .= '<a class="fastpixel-gc-button" href="' . esc_url($dash_url) . '"' . $new_tab . '>' . esc_html__('Set up in FastPixel dashboard', 'fastpixel-website-accelerator') . $icon_ext . '</a>';
+                $html .= '<a class="fastpixel-gc-link" href="' . esc_url($guide_url) . '"' . $new_tab . '>' . esc_html__('Read the setup guide', 'fastpixel-website-accelerator') . '</a>';
+                $html .= '</div>';
+                $html .= '<p class="fastpixel-gc-footnote">' . esc_html__('Setup happens entirely in your FastPixel dashboard. Once it\'s done, Global Cache shows as active here.', 'fastpixel-website-accelerator') . '</p>';
+            }
+            $html .= '</div>';
+            return $html;
+        }
     }
 
     new FASTPIXEL_Backend_Functions();

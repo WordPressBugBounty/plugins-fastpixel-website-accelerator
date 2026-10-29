@@ -22,6 +22,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
      *  - `wp_ajax_fastpixel_object_cache_test_connection` — nonced with
      *    `fastpixel-object-cache-test`, calls the Redis/Memcached PHP
      *    extensions directly.
+     *  - `wp_ajax_fastpixel_global_cache_check_status` — nonced with
+     *    `fastpixel-global-cache`, re-syncs the Global Cache state from the
+     *    dashboard and returns the re-rendered Pages-tab card.
      *
      * External HTTP: POSTs to FASTPIXEL_DASHBOARD_HOST/free-sign-up-plugin
      * (default https://dash.fastpixel.io) for free signup and GETs
@@ -54,6 +57,51 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
             add_action('wp_ajax_fastpixel_validate_key', [$this, 'ajax_validate_key']);
             add_action('wp_ajax_fastpixel_check_domain', [$this, 'ajax_check_domain']);
             add_action('wp_ajax_fastpixel_object_cache_test_connection', [$this, 'ajax_object_cache_test_connection']);
+            add_action('wp_ajax_fastpixel_global_cache_check_status', [$this, 'ajax_global_cache_check_status']);
+        }
+
+        /**
+         * `wp_ajax_fastpixel_global_cache_check_status` handler behind the "Check status" button
+         * of the Global Cache card. Requires manage_options and the `fastpixel-global-cache` nonce,
+         * calls the dashboard's get-associated-domain (which stores the Global Cache state and
+         * rewrites config.json) and answers with the re-rendered card.
+         *
+         * @return void JSON response: {html} on success, {message} on failure.
+         */
+        public function ajax_global_cache_check_status()
+        {
+            if (!$this->check_capabilities()) {
+                wp_send_json_error([
+                    'message' => __('You do not have sufficient permissions to do this.', 'fastpixel-website-accelerator'),
+                ], 403);
+                return;
+            }
+
+            $nonce = isset($_POST['nonce']) ? sanitize_text_field(wp_unslash($_POST['nonce'])) : '';
+            if ($nonce === '' || !wp_verify_nonce($nonce, 'fastpixel-global-cache')) {
+                wp_send_json_error([
+                    'message' => __('Security check failed.', 'fastpixel-website-accelerator'),
+                ], 403);
+                return;
+            }
+
+            $be_functions = FASTPIXEL_Backend_Functions::get_instance();
+            $data = $be_functions->get_associated_domain_data();
+            if (!is_array($data)) {
+                wp_send_json_error([
+                    'message' => __('Couldn\'t reach the FastPixel dashboard. Please try again in a moment.', 'fastpixel-website-accelerator'),
+                ], 502);
+                return;
+            }
+
+            $active = FASTPIXEL_Module_Global_Cache::is_active();
+            $message = $active
+                ? __('Global Cache is active.', 'fastpixel-website-accelerator')
+                : __('Global Cache is not set up yet.', 'fastpixel-website-accelerator');
+
+            wp_send_json_success([
+                'html' => $be_functions->get_global_cache_card_html($message, true),
+            ]);
         }
 
         /**
