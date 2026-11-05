@@ -4,7 +4,7 @@ Tags: speed, cache, caching, performance, web vitals
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 5.6
-Stable tag: 2.1.0
+Stable tag: 2.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -244,6 +244,28 @@ For a detailed documentation about the hooks, please see this page: https://fast
 
 
 == Changelog ==
+
+= 2.2.0 =
+
+🤖 The AI Assistant Update
+
+Release Date: November 4, 2026
+
+✨ New Features
+
+* WordPress Abilities API & MCP Support: FastPixel now registers its main actions as WordPress "abilities". Combined with the MCP Adapter plugin, AI assistants (Claude, ChatGPT, Cursor and other MCP clients) can discover and use them directly. More info: https://fastpixel.io/docs/fastpixel-ai-assistants-mcp/
+
+⚡ Improvements
+
+* WP-CLI & AI Consistency: The `wp fastpixel` commands and the new abilities now share the same logic for reading URLs, paths, slugs and post/term IDs, so an exclusion added from the CLI or by an AI assistant is always stored the same way.
+* Global Cache Setup Link: The buttons on the Global Cache card now take you straight to the Global Cache activation page in your FastPixel dashboard.
+
+🛠️ Fixes
+
+* Subdirectory Installs: URLs built from stored exclusion paths no longer repeat the home path on WordPress sites installed in a subdirectory.
+* More Bug Fixes: Expanded unit test coverage for Dynamic Fragments, WP-CLI commands and the new abilities.
+
+Update now and let your AI assistant check, purge and fine-tune your FastPixel cache for you! 🚀
 
 = 2.1.0 =
 

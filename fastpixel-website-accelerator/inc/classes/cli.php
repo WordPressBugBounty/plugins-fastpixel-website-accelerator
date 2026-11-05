@@ -19,14 +19,17 @@ defined('ABSPATH') || exit;
  * resolved when a command runs; inc/backend/autoload.php loads them unconditionally (not only
  * in wp-admin), so they are available under WP-CLI.
  *
+ * Reading the user input (URLs, paths, slugs, ids) and the exclusion list is done by
+ * FASTPIXEL_Command_Helpers (inc/classes/command-helpers.php), shared with the abilities.
+ *
  * @package FASTPIXEL
  */
 if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FASTPIXEL\FASTPIXEL_CLI')) {
     /**
      * WP-CLI command handlers. One public method per sub-command (the method docblocks are the
      * WP-CLI help/synopsis, so they must keep the `## OPTIONS` / `## EXAMPLES` format), plus
-     * protected helpers. \WP_CLI::error() exits, so code after an error() call only runs in tests
-     * that stub WP_CLI.
+     * the few helpers that are specific to WP-CLI output. \WP_CLI::error() exits, so code after
+     * an error() call only runs in tests that stub WP_CLI.
      */
     class FASTPIXEL_CLI
     {
@@ -96,7 +99,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
                 return;
             }
             if (!empty($assoc_args['post'])) {
-                $permalink = $this->get_object_permalink($assoc_args['post']);
+                $permalink = FASTPIXEL_Command_Helpers::get_object_permalink($assoc_args['post']);
                 if (empty($permalink)) {
                     \WP_CLI::error('No post, page or term found with ID ' . $assoc_args['post'] . '.');
                 }
@@ -107,7 +110,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
                 return;
             }
             if (!empty($args[0])) {
-                $url = $this->normalize_full_url($args[0]);
+                $url = FASTPIXEL_Command_Helpers::normalize_full_url($args[0]);
                 if ($backend_cache->purge_cache_by_url($url) === false) {
                     \WP_CLI::error('Purge failed for ' . $url . ' (the page may be excluded from caching).');
                 }
@@ -142,7 +145,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
         public function status($args, $assoc_args)
         {
             if (!empty($args[0])) {
-                $url = $this->normalize_full_url($args[0]);
+                $url = FASTPIXEL_Command_Helpers::normalize_full_url($args[0]);
                 $status = $this->functions->check_post_cache_status($url);
                 if (!is_array($status)) {
                     \WP_CLI::error('Unable to read the cache status for ' . $url . '.');
@@ -159,30 +162,13 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
                 \WP_CLI\Utils\format_items('table', $rows, ['field', 'value']);
                 return;
             }
-            $cache_dir = $this->functions->get_cache_dir();
-            $size = 0;
-            $pages = 0;
-            if (is_dir($cache_dir)) {
-                try {
-                    $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($cache_dir, \FilesystemIterator::SKIP_DOTS));
-                    foreach ($iterator as $file) {
-                        if ($file->isFile()) {
-                            $size += $file->getSize();
-                            if ($file->getFilename() === 'index.html') {
-                                $pages++;
-                            }
-                        }
-                    }
-                } catch (\Exception $e) {
-                    //unreadable entries are skipped, the summary stays best effort
-                }
-            }
+            $summary = FASTPIXEL_Command_Helpers::get_cache_summary();
             $rows = [
                 ['field' => 'api_key_set', 'value' => $this->functions->get_option('fastpixel_api_key') ? 'yes' : 'no'],
-                ['field' => 'cache_dir', 'value' => $cache_dir],
-                ['field' => 'cache_dir_exists', 'value' => is_dir($cache_dir) ? 'yes' : 'no'],
-                ['field' => 'cached_pages', 'value' => (string) $pages],
-                ['field' => 'cache_size', 'value' => size_format($size)],
+                ['field' => 'cache_dir', 'value' => $summary['cache_dir']],
+                ['field' => 'cache_dir_exists', 'value' => $summary['exists'] ? 'yes' : 'no'],
+                ['field' => 'cached_pages', 'value' => (string) $summary['pages']],
+                ['field' => 'cache_size', 'value' => size_format($summary['size'])],
                 ['field' => 'serve_stale', 'value' => $this->functions->get_option('fastpixel_serve_stale') ? 'on' : 'off'],
                 ['field' => 'display_cached_for_logged', 'value' => $this->functions->get_option('fastpixel_display_cached_for_logged') ? 'on' : 'off'],
             ];
@@ -247,7 +233,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
             if (empty($args[0])) {
                 \WP_CLI::error('Please provide a URL or use --all.');
             }
-            $url = new FASTPIXEL_Url($this->normalize_full_url($args[0]));
+            $url = new FASTPIXEL_Url(FASTPIXEL_Command_Helpers::normalize_full_url($args[0]));
             $this->functions->delete_cached_files($url->get_url_path());
             \WP_CLI::success('Deleted cached files for: ' . $url->get_url());
         }
@@ -305,7 +291,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
         /*
          * Works on the fastpixel_exclusions option (one entry per line, same store as the settings
          * screen). Entries are compared case-insensitively and ignoring a trailing slash
-         * (paths_match()).
+         * (FASTPIXEL_Command_Helpers::paths_match()).
          *  - --list    prints the entries (or a "none" line).
          *  - --remove  drops matching entries, saves, then purge_cache_by_url() on the path so the
          *              page is re-optimized; warning (no save) when nothing matched.
@@ -314,14 +300,14 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
          *              warn that matching files are not removed).
          * Paths are stored as the full URL path (see normalize_exclusion_path()), which is also what
          * FASTPIXEL_Excluded_Urls matches against.
-         * The follow-up actions build their URL with path_to_url(), not home_url(): a stored path
+         * The follow-up actions build their URL with FASTPIXEL_Command_Helpers::path_to_url(), not home_url(): a stored path
          * already contains the home path, so prepending home_url() would double it on a
          * subdirectory install. Wildcard entries are skipped on both sides, there is no single
          * page to delete or to request.
          */
         public function exclude($args, $assoc_args)
         {
-            $current = $this->get_exclusion_lines();
+            $current = FASTPIXEL_Command_Helpers::get_exclusion_lines();
             if (isset($assoc_args['list'])) {
                 if (empty($current)) {
                     \WP_CLI::line('No user defined page exclusions.');
@@ -340,7 +326,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
                 $remaining = [];
                 $found = false;
                 foreach ($current as $line) {
-                    if ($this->paths_match($line, $path)) {
+                    if (FASTPIXEL_Command_Helpers::paths_match($line, $path)) {
                         $found = true;
                         continue;
                     }
@@ -350,10 +336,10 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
                     \WP_CLI::warning('"' . $path . '" is not in the exclusion list. Use --list to see the current entries.');
                     return;
                 }
-                $this->save_exclusion_lines($remaining);
+                FASTPIXEL_Command_Helpers::save_exclusion_lines($remaining);
                 //requesting fresh optimization so the page becomes cached again
                 if (strpos($path, '*') === false) {
-                    FASTPIXEL_Backend_Cache::get_instance()->purge_cache_by_url($this->path_to_url($path));
+                    FASTPIXEL_Backend_Cache::get_instance()->purge_cache_by_url(FASTPIXEL_Command_Helpers::path_to_url($path));
                 } else {
                     \WP_CLI::warning('Wildcard exclusion removed. Matching pages are optimized again when they are next visited.');
                 }
@@ -362,7 +348,7 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
             }
             //adding an exclusion
             foreach ($current as $line) {
-                if ($this->paths_match($line, $path)) {
+                if (FASTPIXEL_Command_Helpers::paths_match($line, $path)) {
                     \WP_CLI::warning('"' . $path . '" is already excluded.');
                     return;
                 }
@@ -371,10 +357,10 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
                 \WP_CLI::confirm('This will exclude the homepage from optimization and caching. Are you sure?', $assoc_args);
             }
             $current[] = $path;
-            $this->save_exclusion_lines($current);
+            FASTPIXEL_Command_Helpers::save_exclusion_lines($current);
             //deleting existing cached files for the new exclusion, mirroring the settings screen behavior
             if (strpos($path, '*') === false) {
-                $exclude_url = new FASTPIXEL_Url($this->path_to_url($path));
+                $exclude_url = new FASTPIXEL_Url(FASTPIXEL_Command_Helpers::path_to_url($path));
                 $this->functions->delete_cached_files($exclude_url->get_url_path());
             } else {
                 \WP_CLI::warning('Wildcard exclusion added. Already cached pages matching it will stop being served but their files are removed only when they expire.');
@@ -387,156 +373,19 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI') && !class_exists('FAST
          */
 
         /**
-         * @return string[] Non-empty, trimmed lines of the fastpixel_exclusions option (stripslashes'd;
-         *                  \r\n, \r and \n are all accepted as separators).
-         */
-        protected function get_exclusion_lines()
-        {
-            $raw = (string) $this->functions->get_option('fastpixel_exclusions', '');
-            $lines = preg_split('/\r\n|\r|\n/', stripslashes($raw));
-            $result = [];
-            if (is_array($lines)) {
-                foreach ($lines as $line) {
-                    $line = trim($line);
-                    if ($line !== '') {
-                        $result[] = $line;
-                    }
-                }
-            }
-            return $result;
-        }
-
-        /**
-         * Persists the exclusion list: the option gets the \r\n-joined lines through
-         * sanitize_textarea_field(); config.json (read by advanced-cache.php before WordPress loads)
-         * gets the whitespace-collapsed sanitize_text_field() version and is saved immediately.
-         * Same format as FASTPIXEL_Functions::sync_exclusions_to_config(), which could be reused here.
-         *
-         * @param string[] $lines
-         * @return void
-         */
-        protected function save_exclusion_lines($lines)
-        {
-            //the option keeps one entry per line, same as the settings screen textarea
-            $joined = implode("\r\n", $lines);
-            $this->functions->update_option('fastpixel_exclusions', sanitize_textarea_field($joined));
-            //the early serving path reads the exclusions from the config file before wordpress
-            //loads, so it has to be kept in sync here, the admin screen does this on settings save
-            if (class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
-                $config = FASTPIXEL_Config_Model::get_instance();
-                //the config file stores the value whitespace collapsed, same as the admin save path
-                $config->set_option('fastpixel_exclusions', sanitize_text_field($joined));
-                $config->save_file();
-            }
-        }
-
-        /**
-         * Turns user input into an exclusion entry:
-         *  - http(s) URL           -> its path ('/' when empty; query string dropped)
-         *  - starts with '/' or has '*' -> used as given with exactly one leading slash
-         *  - otherwise (slug)      -> path of the permalink of the public post/page found by
-         *                             get_page_by_path(); when none, warns and falls back to '/<slug>/'
+         * FASTPIXEL_Command_Helpers::normalize_exclusion_path() plus a warning when the input was
+         * a slug without matching content (the path is then used as given).
          *
          * @param string $input
          * @return string
          */
         protected function normalize_exclusion_path($input)
         {
-            $input = trim((string) $input);
-            //full url: keep only the path
-            if (preg_match('/^https?:\/\//i', $input)) {
-                $path = (string) wp_parse_url($input, PHP_URL_PATH);
-                return $path !== '' ? $path : '/';
+            $path = FASTPIXEL_Command_Helpers::normalize_exclusion_path($input, $slug_not_found);
+            if ($slug_not_found) {
+                \WP_CLI::warning('No published content found for slug "' . trim((string) $input) . '", using the path ' . $path . ' as given.');
             }
-            //path or wildcard pattern: used as given, with a leading slash enforced
-            if (strpos($input, '/') === 0 || strpos($input, '*') !== false) {
-                return '/' . ltrim($input, '/');
-            }
-            //slug: resolving to the real permalink when possible
-            $post = get_page_by_path($input, OBJECT, array_values(get_post_types(['public' => true])));
-            if ($post instanceof \WP_Post) {
-                $permalink = get_permalink($post);
-                if (!empty($permalink)) {
-                    $path = (string) wp_parse_url($permalink, PHP_URL_PATH);
-                    if ($path !== '') {
-                        return $path;
-                    }
-                }
-            }
-            \WP_CLI::warning('No published content found for slug "' . $input . '", using the path /' . $input . '/ as given.');
-            return '/' . trim($input, '/') . '/';
-        }
-
-        /**
-         * Case-insensitive path equality ignoring surrounding whitespace and trailing slashes
-         * ('/' stays '/').
-         *
-         * @param string $a
-         * @param string $b
-         * @return bool
-         */
-        protected function paths_match($a, $b)
-        {
-            $normalize = function ($path) {
-                $path = strtolower(trim((string) $path));
-                return $path !== '/' ? rtrim($path, '/') : '/';
-            };
-            return $normalize($a) === $normalize($b);
-        }
-
-        /**
-         * Builds an absolute URL from a stored exclusion path. The path already carries the home
-         * path, so only the scheme, host and port of home_url() are put in front of it.
-         *
-         * @param string $path Full URL path, leading slash included.
-         * @return string
-         */
-        protected function path_to_url($path)
-        {
-            $home = home_url();
-            $port = wp_parse_url($home, PHP_URL_PORT);
-            return wp_parse_url($home, PHP_URL_SCHEME) . '://' . wp_parse_url($home, PHP_URL_HOST)
-                . (empty($port) ? '' : ':' . $port) . '/' . ltrim($path, '/');
-        }
-
-        /**
-         * @param string $input Full http(s) URL (returned trimmed, untouched) or a path/slug
-         *                      (joined to home_url() with exactly one slash).
-         * @return string
-         */
-        protected function normalize_full_url($input)
-        {
-            $input = trim((string) $input);
-            if (preg_match('/^https?:\/\//i', $input)) {
-                return $input;
-            }
-            return rtrim(home_url(), '/') . '/' . ltrim($input, '/');
-        }
-
-        /**
-         * Resolves an id to a URL: post permalink first (any post status), then term link.
-         *
-         * @param int|string $id
-         * @return string|false False for ids <= 0 or when neither a post nor a term exists.
-         */
-        protected function get_object_permalink($id)
-        {
-            $id = (int) $id;
-            if ($id <= 0) {
-                return false;
-            }
-            $post = get_post($id);
-            if ($post instanceof \WP_Post) {
-                return get_permalink($post);
-            }
-            $term = get_term($id);
-            if ($term instanceof \WP_Term && !is_wp_error($term)) {
-                $link = get_term_link($term);
-                if (!is_wp_error($link)) {
-                    return $link;
-                }
-            }
-            return false;
+            return $path;
         }
 
         /**

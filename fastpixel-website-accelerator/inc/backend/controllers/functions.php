@@ -812,7 +812,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Functions')) {
         {
             $active    = FASTPIXEL_Module_Global_Cache::is_active();
             $provider  = FASTPIXEL_Module_Global_Cache::get_provider();
-            $dash_url  = FASTPIXEL_Functions::utm_link(FASTPIXEL_DASHBOARD_HOST . '/associated-domains', 'global_cache');
+            $dash_url  = FASTPIXEL_Functions::utm_link(FASTPIXEL_DASHBOARD_HOST . '/enable-global-cache/cqxHPsfdw1LfpyoWvFK75AQQyo1b8UG', 'global_cache');
             $guide_url = FASTPIXEL_Functions::utm_link('https://fastpixel.io/docs/global-cache/', 'global_cache');
 
             $icon_globe = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
