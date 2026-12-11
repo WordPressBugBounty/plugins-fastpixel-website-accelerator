@@ -50,7 +50,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
         protected $page_content = '';
         /** @var bool False when the buffer does not look like HTML (or when wp-meteor is already injected). */
         protected $is_html_content = true;
-        /** @var int HTTP response code captured at fastpixel/shutdown, used to skip caching redirects. */
+        /** @var int HTTP response code captured at fastpixel/shutdown, used to skip caching redirects and errors. */
         protected $response_code = 200;
         /** Snapshot of $wp_styles->done captured at the end of wp_head, used to detect late-enqueued styles. */
         protected $head_styles_done = [];
@@ -177,7 +177,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
          * `fastpixel/shutdown/request/before` callback that persists the
          * captured buffer to disk as `index_local.html`.
          *
-         * Skips saving when the response is a redirect (3xx) or when the
+         * Skips saving when the response is not a 200, when the page may be
+         * broken or outdated (see {@see is_page_reliable()}) or when the
          * buffer is empty / non-HTML.
          *
          * @param FASTPIXEL_Url $url URL object for the current request.
@@ -191,8 +192,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
                 }
                 return false;
             }
-            //checking response code, no need to save buffer if there was redirect
-            if (in_array($this->response_code, [300, 301, 302, 303, 307, 308])) {
+            //checking response code, no need to save buffer if there was redirect or error
+            if ($this->response_code != 200 || !$this->is_page_reliable()) {
                 return false;
             }
             //if content is not empty, save it to file
@@ -205,6 +206,25 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Local_Cache')) {
                     FASTPIXEL_Debug::log('Class FASTPIXEL_Local_Cache: Buffer is empty');
                 }
             }
+        }
+
+        /**
+         * A page can return 200 and still be bad. Don't save it if it finished during
+         * a WordPress update, if the cache was purged while it was rendering, or if
+         * its HTML is cut off.
+         *
+         * @return bool
+         */
+        protected function is_page_reliable()
+        {
+            //WordPress ignores a .maintenance file older than 10 minutes, so do we
+            if ((int) @filemtime(ABSPATH . '.maintenance') > time() - 600) {
+                return false;
+            }
+            if ((int) @filemtime($this->functions->get_cache_dir() . DIRECTORY_SEPARATOR . 'invalidated') >= $_SERVER['REQUEST_TIME']) {
+                return false;
+            }
+            return stripos($this->page_content, '<body') !== false && stripos($this->page_content, '</html>') !== false;
         }
 
         // Only keep this here as an example on how to enumerate late styles and inject them if needed.     

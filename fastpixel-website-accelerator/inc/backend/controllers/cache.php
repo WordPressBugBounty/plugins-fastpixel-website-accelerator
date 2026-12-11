@@ -34,7 +34,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
      *    fastpixel/shutdown.
      *  - Admin endpoints: admin_post_fastpixel_admin_(purge_cache|
      *    delete_cached|toggle_exclusion), wp_ajax_fastpixel_(purge_cache|
-     *    cache_statuses|delete_cached_files).
+     *    cache_statuses|delete_cached_files),
+     *    admin_post_fastpixel_plugin_update_notice.
+     *  - When plugins or the theme change, plugins_changed() decides what to
+     *    do based on the "Clear cache on other plugins update" setting.
      *
      * External behaviour: delegates every re-cache HTTP call to
      * FASTPIXEL_Request (which talks to the FastPixel edge API). Does not
@@ -306,16 +309,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             add_action('edit_page_form', [$this, 'post_nonce_field']);
             add_action('edit_form_advanced', [$this, 'post_nonce_field']);
             /*
-             * reset cache status for homepage when post is created, updated, edited, deleted
-             * (future_to_publish added in d4ad79b so scheduled posts also refresh the homepage,
-             * the admin_purge_archives bindings added in aa625fa)
+             * reset archives when post is created, updated, edited, deleted (added in aa625fa);
+             * the homepage is purged through the Always Purge URL(s) list ('/')
              */
-            add_action('fastpixel/post/published', [$this, 'purge_homepage_cache'], 10, 1);
-            add_action('fastpixel/post/inserted', [$this, 'purge_homepage_cache'], 10, 1);
-            add_action('fastpixel/post/draft_to_publish', [$this, 'purge_homepage_cache'], 10, 1);
-            add_action('fastpixel/post/pending_to_publish', [$this, 'purge_homepage_cache'], 10, 1);
-            add_action('fastpixel/post/future_to_publish', [$this, 'purge_homepage_cache'], 10, 1);
-            add_action('fastpixel/post/trashed', [$this, 'purge_homepage_cache'], 10, 1);
             add_action('fastpixel/post/published', [$this, 'admin_purge_archives'], 10, 1);
             add_action('fastpixel/post/inserted', [$this, 'admin_purge_archives'], 10, 1);
             add_action('fastpixel/post/draft_to_publish', [$this, 'admin_purge_archives'], 10, 1);
@@ -329,19 +325,23 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                 if ($plugin === plugin_basename(FASTPIXEL_PLUGIN_FILE)) {
                     return;
                 }
-                $this->purge_all_with_message_no_request();
+                $this->plugins_changed();
             }, 10, 2);
             add_action('deactivated_plugin', function (string $plugin, bool $network_wide) {
                 if ($plugin === plugin_basename(FASTPIXEL_PLUGIN_FILE)) {
                     return;
                 }
-                $this->purge_all_with_message_no_request();
+                $this->plugins_changed();
             }, 10, 2);
             add_action('after_switch_theme', function(string $old_name, \WP_Theme $old_theme)
             {
-                $this->purge_all_with_message_no_request();
+                $this->plugins_changed();
             }, 10, 2);
             add_action('upgrader_process_complete', [$this, 'check_upgraded'], 10, 2);
+            add_action('admin_post_fastpixel_plugin_update_notice', [$this, 'admin_plugin_update_notice']);
+            add_action('admin_notices', [$this, 'refresh_plugin_update_notice'], 9);
+            add_action('network_admin_notices', [$this, 'refresh_plugin_update_notice'], 9);
+            add_action('admin_enqueue_scripts', [$this, 'localize_plugin_update_confirmations'], 20);
             /*
              * Different update hooks
              */
@@ -523,7 +523,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             $this->functions->update_post_cache_variants($path, true);
             //request page cache after invalidation
             if (class_exists('FASTPIXEL\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
-                $requested = $request->cache_request($url->get_url());
+                $requested = $request->purge_with_reason_request($url->get_url());
                 if ($requested) {
                     $this->functions->update_post_cache($url->get_url_path(), false, true);
                     if ($this->debug) {
@@ -630,7 +630,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             $this->functions->update_post_cache_variants($path, true);
             //request page cache after reset
             if (class_exists('FASTPIXEL\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
-                $requested = $request->cache_request($url->get_url());
+                $requested = $request->purge_with_reason_request($url->get_url());
                 if ($requested) {
                     $this->functions->update_post_cache($url->get_url_path(), false, true);
                     if ($this->debug) {
@@ -694,7 +694,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                 $this->functions->update_post_cache_variants($path, true);
                 //request page cache after invalidation
                 if (class_exists('FASTPIXEL\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
-                    $requested = $request->cache_request($url->get_url());
+                    $requested = $request->purge_with_reason_request($url->get_url());
                     if ($requested) {
                         $this->functions->update_post_cache($url->get_url_path(), false, true);
                         if ($this->debug) {
@@ -995,7 +995,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
         protected function get_exclusions_list()
         {
             $exclusions = $this->functions->get_option('fastpixel_exclusions');
-            $exclusions = is_string($exclusions) ? preg_split('/\r\n|\r|\n/', $exclusions) : [];
+            $exclusions = is_string($exclusions) ? $this->functions->split_lines($exclusions) : [];
             $exclusions = array_filter(array_map(function ($item) {
                 $item = trim(strtolower($item));
                 if ($item === '/') {
@@ -1307,27 +1307,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
         }
 
         /**
-         * Bound to every fastpixel/post/* hook: mark the homepage as stale
-         * (only when it is not already flagged for re-caching).
-         *
-         * @param int $post_id
-         * @return void
-         */
-        public function purge_homepage_cache($post_id) {
-            if (function_exists('get_home_url')) {
-                $homepage_url = new FASTPIXEL_Url(get_home_url());
-                $status = $this->functions->check_post_cache_status($homepage_url->get_url());
-                if ($status['need_cache'] == false) {
-                    $this->functions->update_post_cache_variants($homepage_url->get_url_path(), true);
-                    do_action('fastpixel/backend/purged/single/by_url', $homepage_url->get_url());
-                }
-            }
-        }
-
-        /**
          * `upgrader_process_complete` handler: after a plugin/theme update
          * that could affect the active site (skipping FastPixel itself),
-         * clear the whole cache without triggering fresh re-cache requests.
+         * let plugins_changed() decide what to do.
          *
          * @param \WP_Upgrader $upgrader
          * @param array        $extra
@@ -1341,10 +1323,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
             if (empty($extra) || empty($extra['type']))
                 return;
             $run_purge = false;
-            $skin = $upgrader->skin;
             if ($extra['type'] === 'plugin') {
-                if (property_exists($skin, 'plugin_active') && $skin->plugin_active) {
-                    if (property_exists($skin, 'result') && !empty($skin->result['destination_name']) && $skin->result['destination_name'] != FASTPIXEL_TEXTDOMAIN) {
+                //single updates pass 'plugin', bulk and Plugins page (AJAX) updates pass 'plugins'
+                $plugins = !empty($extra['plugins']) ? (array) $extra['plugins'] : (!empty($extra['plugin']) ? [$extra['plugin']] : []);
+                foreach ($plugins as $plugin) {
+                    //inactive plugins can't change the front-end, and FastPixel's own update is handled elsewhere
+                    if ($plugin !== plugin_basename(FASTPIXEL_PLUGIN_FILE) && is_plugin_active($plugin)) {
                         $run_purge = true;
                     }
                 }
@@ -1362,8 +1346,150 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                 }
             }
             if ($run_purge) {
+                $this->plugins_changed();
+            }
+        }
+
+        /**
+         * What to do when other plugins change: 'clear', 'notify' or 'ignore'.
+         * Sites that had FastPixel before this setting existed have no value
+         * saved, so they keep clearing the cache like before. New installs
+         * start with 'notify'.
+         *
+         * @return string
+         */
+        public function get_plugin_update_mode(): string
+        {
+            $mode = $this->functions->get_option('fastpixel_purge_on_plugin_update', 'clear');
+            return in_array($mode, ['clear', 'notify', 'ignore'], true) ? $mode : 'clear';
+        }
+
+        /**
+         * Called when a plugin is activated, deactivated or updated, or the
+         * theme is switched or updated. Depending on the setting, we clear the
+         * cache, ask the admin to do it, or leave it alone.
+         *
+         * @return void
+         */
+        public function plugins_changed()
+        {
+            $mode = $this->get_plugin_update_mode();
+            if ($mode === 'clear') {
+                $this->purge_all_with_message_no_request();
+            } elseif ($mode === 'notify') {
+                $this->add_plugin_update_notice();
+            }
+        }
+
+        /**
+         * Show the "a plugin changed, you may want to clear the cache" notice
+         * with its four buttons. If it's already there, it gets replaced, so
+         * it never shows up twice.
+         *
+         * The button links contain a nonce, and nonces expire after a day or
+         * so. That's why refresh_plugin_update_notice() rebuilds the notice on
+         * every admin page: the buttons keep working even if the notice sits
+         * there for a week.
+         *
+         * @return void
+         */
+        public function add_plugin_update_notice()
+        {
+            $buttons = [
+                'always_ignore' => __('Always Ignore', 'fastpixel-website-accelerator'),
+                'ignore'        => __('Ignore This Time', 'fastpixel-website-accelerator'),
+                'clear'         => __('Clear Cache', 'fastpixel-website-accelerator'),
+                'always_clear'  => __('Always Clear Cache', 'fastpixel-website-accelerator'),
+            ];
+            $links = '';
+            foreach ($buttons as $choice => $label) {
+                $url = wp_nonce_url(admin_url('admin-post.php?action=fastpixel_plugin_update_notice&choice=' . $choice), 'fastpixel_plugin_update_notice');
+                $links .= ' <a class="button' . ($choice === 'clear' ? ' button-primary' : '') . '" href="' . esc_url($url) . '">' . esc_html($label) . '</a>';
+            }
+            $message = esc_html__('A plugin or theme was activated/upgraded/deactivated. Please clear the FastPixel cache if it impacts the front-end pages.', 'fastpixel-website-accelerator');
+            $this->notices->remove_flash_notice('plugin-update-purge');
+            $this->notices->add_flash_notice($message . '<br/>' . $links, 'warning', true, 'plugin-update-purge');
+        }
+
+        /**
+         * Runs on `admin_notices` just before the notices are printed. If the
+         * "a plugin changed" notice is waiting, rebuild it so its buttons get
+         * fresh nonces.
+         *
+         * @return void
+         */
+        public function refresh_plugin_update_notice()
+        {
+            if ($this->notices->has_flash_notice('plugin-update-purge')) {
+                $this->add_plugin_update_notice();
+            }
+        }
+
+        /**
+         * Confirmation texts for the notice's "Always ..." buttons, keyed by choice.
+         *
+         * @return array<string, array{message: string, confirm: string}>
+         */
+        public function get_plugin_update_confirmations(): array
+        {
+            return [
+                'always_ignore' => [
+                    'message' => __('You will not see this notice again on future plugin updates. You can re-enable it at any time in the FastPixel settings.', 'fastpixel-website-accelerator')
+                        . "\n\n"
+                        . __('Also, you will still be able to manually clear the cache from the FastPixel plugin settings at any moment you need, including when a plugin update impacts your front-end.', 'fastpixel-website-accelerator'),
+                    'confirm' => __('OK', 'fastpixel-website-accelerator'),
+                ],
+                'always_clear'  => [
+                    'message' => __('Not recommended. Your cache will be automatically emptied after any plugin update, including the ones that do not impact the front-end. Your website performance will be impacted each time, until all the pages are re-optimized and cached.', 'fastpixel-website-accelerator'),
+                    'confirm' => __('Accept', 'fastpixel-website-accelerator'),
+                ],
+            ];
+        }
+
+        /**
+         * Pass the confirmation texts to notices.js.
+         *
+         * @return void
+         */
+        public function localize_plugin_update_confirmations()
+        {
+            if (!wp_script_is('fastpixel-notices', 'enqueued')) {
+                return;
+            }
+            wp_localize_script('fastpixel-notices', 'fastpixel_plugin_update_confirm', [
+                'choices' => $this->get_plugin_update_confirmations(),
+                'cancel'  => __('Cancel', 'fastpixel-website-accelerator'),
+            ]);
+        }
+
+        /**
+         * Handles a click on one of the notice's buttons, then sends the admin
+         * back to the page they were on. Any button closes the notice:
+         *  - Always Ignore: switch the setting to 'ignore'.
+         *  - Ignore This Time: nothing else.
+         *  - Clear Cache: clear the cache.
+         *  - Always Clear Cache: clear the cache and switch the setting to 'clear'.
+         *
+         * @return void
+         */
+        public function admin_plugin_update_notice()
+        {
+            if (!$this->check_capabilities()) {
+                wp_die(esc_html__('Sorry, you are not allowed to do this.', 'fastpixel-website-accelerator'), 403);
+            }
+            check_admin_referer('fastpixel_plugin_update_notice');
+            $choice = isset($_GET['choice']) ? sanitize_key($_GET['choice']) : '';
+            $this->notices->remove_flash_notice('plugin-update-purge');
+            if ($choice === 'always_ignore') {
+                $this->functions->update_option('fastpixel_purge_on_plugin_update', 'ignore');
+            } elseif ($choice === 'always_clear') {
+                $this->functions->update_option('fastpixel_purge_on_plugin_update', 'clear');
+            }
+            if ($choice === 'clear' || $choice === 'always_clear') {
                 $this->purge_all_with_message_no_request();
             }
+            wp_safe_redirect(wp_get_referer() ?: admin_url());
+            exit;
         }
 
         /**
@@ -1423,8 +1549,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
          * Since 6fdcf5e each entry is also re-requested through
          * FASTPIXEL_Request::cache_request() (one synchronous API call per
          * entry) and flagged as requested on success, mirroring
-         * purge_post_object(). Only entries starting with '/' are used; the
-         * list is split on "\r\n" only. Runs only when
+         * purge_post_object(). Only entries starting with '/' are used, and
+         * entries already stale or not cached yet (need_cache) are skipped; the
+         * list is split with FASTPIXEL_Functions::split_lines(). Runs only when
          * run_purge_for_custom_urls() flipped the flag during this request.
          *
          * @return void
@@ -1432,9 +1559,12 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
         public function always_purge_urls() {
             //getting urls to purge
             if ($this->run_purge_for_custom_urls) {
-                $urls_setting = $this->functions->get_option('fastpixel_always_purge_urls', '');
-                $urls = explode("\r\n", $urls_setting);
+                $urls_setting = $this->functions->get_option('fastpixel_always_purge_urls', '/');
+                $urls = $this->functions->split_lines($urls_setting);
                 if (!empty($urls) && is_array($urls)) {
+                    $request = class_exists('FASTPIXEL\\FASTPIXEL_Request') ? FASTPIXEL_Request::get_instance() : null;
+                    //same reason for every url, computed once
+                    $reason = $request ? $request->get_purge_reason() : '';
                     foreach($urls as $url) {
                         if (substr($url, 0, 1) != '/') {
                             continue;
@@ -1443,6 +1573,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                             'original_url' => $url
                         ];
                         $full_url = new FASTPIXEL_Url(apply_filters('fastpixel/backend/always_purge_url', get_home_url(null, $url), $options));
+                        //skip urls already stale or not cached yet, a visit requests them
+                        $status = $this->functions->check_post_cache_status($full_url->get_url());
+                        if (!empty($status['need_cache'])) {
+                            continue;
+                        }
                         //delete cached files if serve stale is disabled(adding this to keep more free space and avoid serving cached pages)
                         if (!$this->serve_stale) {
                             $this->functions->delete_cached_files($full_url->get_url_path());
@@ -1450,8 +1585,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Cache')) {
                         $this->functions->update_post_cache_variants($full_url->get_url_path(), true);
                         do_action('fastpixel/backend/purged/single/by_url', $full_url->get_url());
                         //invalidating only marks the page stale, request the rebuild like purge_post_object does
-                        if (class_exists('FASTPIXEL\\FASTPIXEL_Request') && $request = FASTPIXEL_Request::get_instance()) {
-                            if ($request->cache_request($full_url->get_url())) {
+                        if ($request) {
+                            if ($request->purge_with_reason_request($full_url->get_url(), $reason)) {
                                 $this->functions->update_post_cache($full_url->get_url_path(), false, true);
                             }
                         }

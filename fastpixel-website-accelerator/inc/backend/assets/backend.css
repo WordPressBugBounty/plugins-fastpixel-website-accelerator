@@ -81,6 +81,19 @@
 .fastpixel-website-accelerator-wrap header h1 {
     line-height: 50px;
 }
+.fastpixel-website-accelerator-wrap header .fastpixel-dev-badge {
+    display: inline-block;
+    vertical-align: middle;
+    margin: 0 0 5px 8px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: #ffc107;
+    color: #1d2327;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: 1px;
+}
 .fastpixel-website-accelerator-wrap header .fastpixel-logo-link {
     display: inline;
     line-height: inherit;
@@ -945,6 +958,7 @@
     min-width: 20ch;
     box-sizing: content-box;
     white-space: nowrap;
+    overflow: hidden;
 }
 .fastpixel-website-accelerator-wrap .fastpixel-change-key-btn {
     height: 36px;

@@ -344,7 +344,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
             }
 
             $vary_cache_cookies_raw = $this->get_cached_option_value('fastpixel_vary_cache_cookies', '');
-            $rows = preg_split('/\r\n|\r|\n/', $vary_cache_cookies_raw);
+            $rows = $this->split_lines($vary_cache_cookies_raw);
             if (!is_array($rows)) {
                 return [];
             }
@@ -1443,7 +1443,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
         /**
          * Expands every %%FASTPIXEL_OC_*%% token in the object-cache template. Two-pass:
          * quoted tokens (port/dbid/persistent/ttl/etc.) are replaced with raw PHP literals,
-         * then string tokens (method/host/username/password/key_salt) are quote-escaped.
+         * then string tokens (method/host/username/password/key_salt) are escaped for a
+         * single-quoted PHP literal (backslashes and quotes).
          *
          * @param string $template Raw template contents from get_oc_template_path().
          * @param array  $settings Normalized settings coming out of normalize_object_cache_dropin_settings().
@@ -1467,12 +1468,13 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
 
             $template = str_replace(array_keys($raw_replacements), array_values($raw_replacements), $template);
 
+            //the tokens sit inside single quotes: escape \ as well as ', or a value ending in \ breaks the drop-in
             $replacements = [
-                '%%FASTPIXEL_OC_METHOD%%' => str_replace("'", "\\'", (string) $settings['method']),
-                '%%FASTPIXEL_OC_HOST%%' => str_replace("'", "\\'", (string) $settings['host']),
-                '%%FASTPIXEL_OC_USERNAME%%' => str_replace("'", "\\'", (string) $settings['username']),
-                '%%FASTPIXEL_OC_PASSWORD%%' => str_replace("'", "\\'", (string) $settings['password']),
-                '%%FASTPIXEL_OC_KEY_SALT%%' => str_replace("'", "\\'", (string) $settings['key_salt']),
+                '%%FASTPIXEL_OC_METHOD%%' => addcslashes((string) $settings['method'], "\\'"),
+                '%%FASTPIXEL_OC_HOST%%' => addcslashes((string) $settings['host'], "\\'"),
+                '%%FASTPIXEL_OC_USERNAME%%' => addcslashes((string) $settings['username'], "\\'"),
+                '%%FASTPIXEL_OC_PASSWORD%%' => addcslashes((string) $settings['password'], "\\'"),
+                '%%FASTPIXEL_OC_KEY_SALT%%' => addcslashes((string) $settings['key_salt'], "\\'"),
             ];
 
             return str_replace(array_keys($replacements), array_values($replacements), $template);
@@ -2095,6 +2097,23 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Functions')) {
                 return sanitize_text_field($field);
             }
             return $field;
+        }
+
+        /**
+         * Splits a textarea value into trimmed, non-empty lines, accepting \r\n, \r and \n endings.
+         *
+         * @param mixed $raw
+         * @return string[]
+         */
+        public function split_lines($raw): array
+        {
+            if (!is_string($raw)) {
+                return [];
+            }
+            $lines = array_map('trim', preg_split('/\r\n|\r|\n/', $raw));
+            return array_values(array_filter($lines, function ($line) {
+                return $line !== '';
+            }));
         }
 
         /**

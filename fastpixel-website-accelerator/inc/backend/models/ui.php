@@ -201,7 +201,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
                             'data' => $stats
                         ]);
                     }
-                    wp_enqueue_script('fastpixel-chatbase', FASTPIXEL_PLUGIN_URL . 'inc/backend/assets/chatbase.js', [], FASTPIXEL_VERSION, false);
+                    wp_enqueue_script('fastpixel-chat-widget', FASTPIXEL_PLUGIN_URL . 'inc/backend/assets/chat-widget.js', [], FASTPIXEL_VERSION, false);
                     wp_enqueue_script('fastpixel-backend');
                 }
                 // check if onboarding is needed - i mean if API key is absent means that is first install, send to onboarding page
@@ -470,7 +470,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_UI')) {
             $rate_us_url   = 'https://wordpress.org/support/plugin/fastpixel-website-accelerator/reviews/#new-post';
             $rate_us_label = __('Rate Us', 'fastpixel-website-accelerator');
 
-            $header .= '<h1><a class="fastpixel-logo-link" href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/', 'plugin_header')) . '" target="_blank" rel="noopener noreferrer"><img src="'.(FASTPIXEL_PLUGIN_URL).'icons/fastpixel-logo.png" class="icon"></a></h1>
+            $dev_badge = '';
+            if (defined('FASTPIXEL_API_HOST') && FASTPIXEL_API_HOST !== 'https://api.fastpixel.io') {
+                $dev_badge = '<span class="fastpixel-dev-badge">DEV</span>';
+            }
+            $header .= '<h1><a class="fastpixel-logo-link" href="' . esc_url(FASTPIXEL_Functions::utm_link('https://fastpixel.io/', 'plugin_header')) . '" target="_blank" rel="noopener noreferrer"><img src="'.(FASTPIXEL_PLUGIN_URL).'icons/fastpixel-logo.png" class="icon"></a>' . $dev_badge . '</h1>
             <div class="top-buttons">
                 <a class="header-button rate-us-button" href="' . esc_url($rate_us_url) . '" target="_blank" rel="noopener noreferrer"><svg class="rate-us-star" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="m12 17.275l-4.15 2.5q-.275.175-.575.15t-.525-.2t-.35-.437t-.05-.588l1.1-4.725L3.775 10.8q-.25-.225-.312-.513t.037-.562t.3-.45t.55-.225l4.85-.425l1.875-4.45q.125-.3.388-.45t.537-.15t.537.15t.388.45l1.875 4.45l4.85.425q.35.05.55.225t.3.45t.038.563t-.313.512l-3.675 3.175l1.1 4.725q.075.325-.05.588t-.35.437t-.525.2t-.575-.15z"/></svg><name>' . esc_html($rate_us_label) . '</name></a>
                 <a class="header-button" href="' . esc_url($account_url) . '" target="' . esc_attr($button_target) . '"' . ('_blank' === $button_target ? ' rel="noopener noreferrer"' : '') . '>

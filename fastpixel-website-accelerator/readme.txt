@@ -4,7 +4,7 @@ Tags: speed, cache, caching, performance, web vitals
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 5.6
-Stable tag: 2.2.0
+Stable tag: 2.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -244,6 +244,35 @@ For a detailed documentation about the hooks, please see this page: https://fast
 
 
 == Changelog ==
+
+= 2.3.0 =
+
+⚡ The Smarter Cache Control Update
+
+Release Date: December 10, 2026
+
+✨ New Features
+
+* Cache Control on Plugin & Theme Updates: Choose how FastPixel reacts to plugin and theme updates: automatically clear the cache, display an admin notice (default), or do nothing. The notice now offers three convenient actions: "Always Ignore", "Ignore This Time", and "Always Clear Cache".
+* Case-Sensitive URLs: Added an option to cache URLs with different letter casing separately, ensuring compatibility with websites that serve different content on such URLs.
+* Always Purge URLs: Define a list of pages that are automatically purged and warmed up whenever posts are added, edited, or deleted. The homepage is included by default, helping keep important pages fresh and optimized.
+* Advanced Bot Optimization Control: Introduced the FASTPIXEL_DISABLE_BOT_BYPASS constant, allowing AI bots to see the optimized pages rather than the original pages when needed. By default, the constant is disabled and bots see the original pages.
+
+⚙️ Improvements
+
+* Smarter Cache Validation: Pages generated during maintenance mode, containing incomplete HTML, or invalidated during processing are no longer cached.
+* Improved Error Handling: FastPixel now prevents error responses from being cached, in addition to redirects.
+* Better Plugin Update Detection: Plugin updates performed directly from the WordPress Plugins page are now properly detected.
+* Refreshed Support Chat: Replaced the support chat widget within the FastPixel settings for an updated support experience.
+
+🛠️ Fixes
+
+* Redis Multisite Compatibility: Resolved a Redis Object Cache networking issue affecting WordPress multisite installations.
+* Object Cache Hardening: Improved escaping within the Object Cache drop-in.
+* URL Handling: Fixed URL construction for websites using custom ports.
+* Dashboard UI Polish: Fixed a visual issue where the masked API key could overflow its container.
+
+Update now for greater control over your cache, smarter automatic purging, and a more reliable caching experience! 🚀
 
 = 2.2.0 =
 

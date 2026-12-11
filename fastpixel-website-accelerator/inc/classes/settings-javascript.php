@@ -222,7 +222,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
                 'regexps' => [],
             ];
             $js_excludes = $this->functions->get_option('fastpixel_javascript_excludes', ''); //getting excludes from DB
-            $js_excludes_array = preg_split('/\r\n|\r|\n/', $js_excludes); //parsing excludes into array
+            $js_excludes_array = $this->functions->split_lines($js_excludes); //parsing excludes into array
             foreach($js_excludes_array as $entry) {
                 $entry = trim(stripslashes($entry));
                 if ($entry !== '') {
@@ -230,7 +230,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Settings_Javascript')) {
                 }
             }
             $js_excludes_regexp = $this->functions->get_option('fastpixel_javascript_excludes_regexp', ''); //getting regexp excludes from DB
-            $js_excludes_regexp_array = preg_split('/\r\n|\r|\n/', $js_excludes_regexp); //parsing regexp excludes into array
+            $js_excludes_regexp_array = $this->functions->split_lines($js_excludes_regexp); //parsing regexp excludes into array
             if (!empty($js_excludes_regexp)) {
                 foreach ($js_excludes_regexp_array as $regexp_exclude) {
                     $regexp_exclude = trim(stripslashes($regexp_exclude));

@@ -363,6 +363,104 @@ function fastpixelInitNoticeCenter() {
         });
     }
 
+    /**
+     * Ask for confirmation before the plugin update notice's "Always ..." links.
+     */
+    function bindPluginUpdateConfirmations() {
+        const confirmConfig = window.fastpixel_plugin_update_confirm || {};
+        const choices = confirmConfig.choices || {};
+
+        function closeDialog(overlay, opener) {
+            overlay.remove();
+            document.removeEventListener('keydown', overlay.fastpixelOnKeydown);
+            if (opener && typeof opener.focus === 'function') {
+                opener.focus();
+            }
+        }
+
+        function openDialog(choice, href, opener) {
+            const overlay = document.createElement('div');
+            const dialog = document.createElement('div');
+            const body = document.createElement('div');
+            const actions = document.createElement('div');
+            const cancel = document.createElement('button');
+            const accept = document.createElement('a');
+
+            overlay.className = 'fastpixel-confirm-overlay';
+            dialog.className = 'fastpixel-confirm-dialog';
+            dialog.setAttribute('role', 'alertdialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.id = 'fastpixel-confirm-dialog';
+            body.className = 'fastpixel-confirm-dialog__body';
+            body.id = 'fastpixel-confirm-dialog-body';
+            dialog.setAttribute('aria-describedby', body.id);
+
+            String(choice.message || '').split(/\n\s*\n/).forEach(function(text) {
+                const paragraph = document.createElement('p');
+                paragraph.textContent = text.trim();
+                body.appendChild(paragraph);
+            });
+
+            actions.className = 'fastpixel-confirm-dialog__actions';
+            cancel.type = 'button';
+            cancel.className = 'button';
+            cancel.textContent = confirmConfig.cancel || 'Cancel';
+            accept.className = 'button button-primary';
+            accept.href = href;
+            accept.textContent = choice.confirm || 'OK';
+            actions.appendChild(cancel);
+            actions.appendChild(accept);
+
+            dialog.appendChild(body);
+            dialog.appendChild(actions);
+            overlay.appendChild(dialog);
+            document.body.appendChild(overlay);
+
+            cancel.addEventListener('click', function() {
+                closeDialog(overlay, opener);
+            });
+            overlay.addEventListener('click', function(event) {
+                if (event.target === overlay) {
+                    closeDialog(overlay, opener);
+                }
+            });
+            overlay.fastpixelOnKeydown = function(event) {
+                if (event.key === 'Escape') {
+                    closeDialog(overlay, opener);
+                } else if (event.key === 'Tab') {
+                    // Keep focus on the two buttons while the dialog is open.
+                    const target = document.activeElement === cancel ? accept : cancel;
+                    event.preventDefault();
+                    target.focus();
+                }
+            };
+            document.addEventListener('keydown', overlay.fastpixelOnKeydown);
+            cancel.focus();
+        }
+
+        document.addEventListener('click', function(event) {
+            const link = event.target.closest('a[href*="action=fastpixel_plugin_update_notice"]');
+
+            if (!link || link.closest('.fastpixel-confirm-dialog')) {
+                return;
+            }
+
+            let choiceKey = '';
+            try {
+                choiceKey = new URL(link.href, window.location.href).searchParams.get('choice') || '';
+            } catch (error) {
+                return;
+            }
+
+            if (!Object.prototype.hasOwnProperty.call(choices, choiceKey)) {
+                return;
+            }
+
+            event.preventDefault();
+            openDialog(choices[choiceKey], link.href, link);
+        });
+    }
+
     window.fastpixelNoticeCenter = {
         show: function(options) {
             const settings = Object.assign({
@@ -382,6 +480,7 @@ function fastpixelInitNoticeCenter() {
     };
 
     bindStandardNoticeDismiss();
+    bindPluginUpdateConfirmations();
     upgradeServerNotices();
     upgradeLegacyFastPixelNotices();
 }

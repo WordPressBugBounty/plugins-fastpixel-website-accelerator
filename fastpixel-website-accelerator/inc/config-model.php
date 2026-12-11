@@ -42,6 +42,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
             'fastpixel_vary_cache_cookies'                      => '',
             'fastpixel_mobile_cache'                            => false,
             'fastpixel_force_trailing_slash'                    => true, //used in single site install, usually is set to true
+            'fastpixel_case_sensitive_urls'                     => false,
             'fastpixel_wpml_use_directory_for_default_language' => false
         ];
         /** @var string Directory that hosts config.json (cache dir). */
@@ -155,6 +156,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
                         'fastpixel_vary_cache',
                         'fastpixel_vary_cache_cookies',
                         'fastpixel_mobile_cache',
+                        'fastpixel_case_sensitive_urls',
                     ];
                     foreach($options as $option_name) {
                         //validating checkboxes
@@ -164,7 +166,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
                             'fastpixel_expired_cleanup',
                             'fastpixel_exclude_all_params',
                             'fastpixel_vary_cache',
-                            'fastpixel_mobile_cache'
+                            'fastpixel_mobile_cache',
+                            'fastpixel_case_sensitive_urls'
                         ])) {
                             if (isset($_POST[$option_name]) && $_POST[$option_name]) {
                                 $value = true;
@@ -268,7 +271,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
             //    also we support comma separated or new line separaed
             $custom_raw = isset($this->options['fastpixel_registered_params_custom']) ? (string) $this->options['fastpixel_registered_params_custom'] : '';
             if ($custom_raw !== '') {
-                $lines = preg_split('/\r\n|\r|\n/', $custom_raw);
+                $lines = $this->functions->split_lines($custom_raw);
                 foreach ($lines as $line) {
                     if ($line === '') {
                         continue;

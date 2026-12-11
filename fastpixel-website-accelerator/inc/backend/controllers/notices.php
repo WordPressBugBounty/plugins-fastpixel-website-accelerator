@@ -141,6 +141,23 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Notices')) {
         }
 
         /**
+         * Check whether a notice with this id is waiting to be shown.
+         *
+         * @param string $notice_id
+         * @return bool
+         */
+        public function has_flash_notice($notice_id)
+        {
+            $notice_id = sanitize_key($notice_id);
+            foreach ($this->get_flash_notices() as $notice) {
+                if (!empty($notice['id']) && sanitize_key($notice['id']) === $notice_id) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
          * Remove a queued notice by id.
          *
          * @param string $notice_id

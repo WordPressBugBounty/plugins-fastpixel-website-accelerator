@@ -478,7 +478,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Taxonomies_Statuses')) {
                 return false;
             }
             $exclusions = $this->functions->get_option('fastpixel_exclusions');
-            $exclusions = is_string($exclusions) ? preg_split('/\r\n|\r|\n/', $exclusions) : [];
+            $exclusions = is_string($exclusions) ? $this->functions->split_lines($exclusions) : [];
             $exclusions = array_filter(array_map(function ($item) {
                 $item = trim(strtolower($item));
                 if ($item === '/') {

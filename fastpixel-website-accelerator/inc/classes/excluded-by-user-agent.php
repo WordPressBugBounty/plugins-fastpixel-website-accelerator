@@ -21,6 +21,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
      *    of any exclusion entry.
      *  - $default_user_agents: crawlers, AI scrapers, SEO bots, social
      *    unfurlers and uptime probes that bypass optimization out of the box.
+     *    With FASTPIXEL_DISABLE_BOT_BYPASS they get cached pages, but can't queue new ones.
      *  - The stored option value, one entry per line, appended to the
      *    default list at match time. Entries containing "*" are treated as
      *    wildcards; entries without "*" match as case-insensitive substrings.
@@ -179,6 +180,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
          *     entries containing "*" are compiled to a case-insensitive
          *     regex, other entries fall back to a case-insensitive
          *     substring compare via stripos().
+         *  5. Built-in bots (FASTPIXEL_DISABLE_BOT_BYPASS): not excluded,
+         *     but the page is not queued for optimization.
          *
          * @param bool          $excluded Current exclusion status; short-circuits when already true.
          * @param FASTPIXEL_Url $url      URL wrapper for the current request (unused).
@@ -229,13 +232,20 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
                     return true;
                 }
             }
+            //bots only get here with FASTPIXEL_DISABLE_BOT_BYPASS: serve them, but don't queue the page
+            if (str_ireplace($this->default_user_agents, '', $user_agent) !== $user_agent) {
+                add_action('fastpixel/shutdown', function () {
+                    remove_action('fastpixel/shutdown', [FASTPIXEL_Cache::get_instance(), 'request_page_cache'], 20);
+                }, 5);
+            }
             return false;
         }
 
         /**
-         * Merges the built-in $default_user_agents list with entries stored
-         * in the "fastpixel_user_agent_exclusions" option (one entry per
-         * line). Falls back to FASTPIXEL_Config_Model when WordPress is not
+         * Merges the built-in $default_user_agents list (unless
+         * FASTPIXEL_DISABLE_BOT_BYPASS) with entries stored in the
+         * "fastpixel_user_agent_exclusions" option (one entry per line).
+         * Falls back to FASTPIXEL_Config_Model when WordPress is not
          * yet loaded.
          *
          * @return string[] Ordered list of User-Agent patterns/substrings.
@@ -248,9 +258,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Excluded_By_User_Agent')) {
                 $raw = $this->config->get_option('fastpixel_user_agent_exclusions');
             }
 
-            $user_agents = $this->default_user_agents;
+            $user_agents = defined('FASTPIXEL_DISABLE_BOT_BYPASS') && FASTPIXEL_DISABLE_BOT_BYPASS ? [] : $this->default_user_agents;
             //user agents contain spaces, so split on new lines only - one entry per line
-            $rows = preg_split('/\r\n|\r|\n/', trim((string) $raw));
+            $rows = $this->functions->split_lines(trim((string) $raw));
             if (!is_array($rows)) {
                 return $user_agents;
             }

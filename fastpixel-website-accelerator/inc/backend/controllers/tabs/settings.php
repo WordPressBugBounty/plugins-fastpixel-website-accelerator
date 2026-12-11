@@ -16,7 +16,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
      * the display-only Global Cache card, cache-size limit + cron,
      * vary cache + cookies, mobile cache,
      * speculation rules + mode + eagerness, URL / cookie / user-agent /
-     * parameter / post-type exclusions, always-purge URLs). Self-instantiates
+     * parameter / post-type exclusions, always-purge URLs, clear cache on
+     * other plugins update). Self-instantiates
      * at require time. Hooks:
      *  - `fastpixel/tabs/loaded` (priority 99) — the save handler runs last
      *    so per-field sanitize callbacks have already computed their
@@ -93,6 +94,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_vary_cache', ['type' => 'boolean']);
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_vary_cache_cookies', ['type' => 'string']);
             register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_mobile_cache', ['type' => 'boolean']);
+            register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_case_sensitive_urls', ['type' => 'boolean']);
+            register_setting(FASTPIXEL_TEXTDOMAIN, 'fastpixel_purge_on_plugin_update', ['type' => 'string']);
             // Register a new section in the "settings" page.
             add_settings_section(
                 'fastpixel_settings_section',
@@ -240,6 +243,18 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                     'label' => $field_title
                 ]
             );
+            $field_title = esc_html__('Case-sensitive URLs', 'fastpixel-website-accelerator');
+            add_settings_field(
+                'fastpixel_case_sensitive_urls',
+                $field_title,
+                [$this, 'field_case_sensitive_urls_cb'],
+                FASTPIXEL_TEXTDOMAIN,
+                'fastpixel_settings_section',
+                [
+                    'class' => 'fastpixel-settings-form-row',
+                    'label' => $field_title
+                ]
+            );
             $field_title = esc_html__('Post Type Exclusions', 'fastpixel-website-accelerator');
             add_settings_field(
                 'fastpixel_excluded_post_types',
@@ -271,6 +286,19 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 'fastpixel_always_purge_urls',
                 $field_title,
                 [$this, 'field_always_purge_urls_cb'],
+                FASTPIXEL_TEXTDOMAIN,
+                'fastpixel_settings_section',
+                [
+                    'class' => 'fastpixel-settings-form-row',
+                    'label' => $field_title
+                ]
+            );
+
+            $field_title = esc_html__('Clear cache on other plugins update and theme changes', 'fastpixel-website-accelerator');
+            add_settings_field(
+                'fastpixel_purge_on_plugin_update',
+                $field_title,
+                [$this, 'field_purge_on_plugin_update_cb'],
                 FASTPIXEL_TEXTDOMAIN,
                 'fastpixel_settings_section',
                 [
@@ -497,6 +525,46 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
         }
 
         /**
+         * Render the Case-sensitive URLs switch.
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
+        public function field_case_sensitive_urls_cb($args)
+        {
+            $field_name = 'fastpixel_case_sensitive_urls';
+            $switch = sprintf('<switch>
+            <label>
+                <input type="checkbox" class="fastpixel-switch" id="%1$s" name="%1$s" value="1" %2$s>
+                <div class="the_switch">&nbsp;</div>
+                %3$s
+            </label>
+            </switch>
+            <span class="fastpixel-switch-description fastpixel-setting-description">%4$s</span>',
+                $field_name,
+                checked((bool) $this->functions->get_option($field_name, false), true, false),
+                esc_html($args['label']),
+                esc_html__('Treat URLs that differ only in letter case (e.g. /Page/ and /page/) as separate pages. Enable only if your site serves different content for them. Changing this clears the cache.', 'fastpixel-website-accelerator')
+            );
+
+            echo '<setting id="' . esc_attr($field_name) . '-container" class="switch"><content>' . $switch . '</content></setting>'; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        }
+
+        /**
+         * Persist the Case-sensitive URLs option; a change triggers a purge all, since cache keys change.
+         *
+         * @return void
+         */
+        protected function save_case_sensitive_urls_option(): void
+        {
+            $case_sensitive = isset($_POST['fastpixel_case_sensitive_urls']) && 1 == sanitize_text_field($_POST['fastpixel_case_sensitive_urls']) ? 1 : 0;
+            if ($case_sensitive != (bool) $this->functions->get_option('fastpixel_case_sensitive_urls', false)) {
+                $this->purge_all = true;
+            }
+            $this->functions->update_option('fastpixel_case_sensitive_urls', $case_sensitive);
+        }
+
+        /**
          * Persist the Mobile Cache option from POST.
          *
          * @return void
@@ -716,7 +784,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             }
             // Merge custom params into display list (whitelist view).
             if (!empty($custom_params) && is_string($custom_params)) {
-                $lines = preg_split('/\r\n|\r|\n/', $custom_params);
+                $lines = $this->functions->split_lines($custom_params);
                 foreach ($lines as $line) {
                     $line = trim($line);
                     if ($line !== '' && !in_array($line, $registered_params, true)) {
@@ -866,8 +934,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
         public function field_always_purge_urls_cb($args)
         {
             // Get the value of the setting we've registered with register_setting()
-            $urls = $this->functions->get_option('fastpixel_always_purge_urls');
-            $description = esc_html__('Page URLs that should always be purged from the cache whenever posts or plugins are added, edited, or deleted. Each URL should be added on a new line.', 'fastpixel-website-accelerator');
+            $urls = $this->functions->get_option('fastpixel_always_purge_urls', '/');
+            $description = esc_html__('Page URLs that should always be purged and warmed up whenever posts are added, edited, or deleted. Each URL should be added on a new line.', 'fastpixel-website-accelerator');
             $description .= '<br/>';
             $description .= esc_html__('Example: /blog/', 'fastpixel-website-accelerator');
             $this->be_functions->print_textarea([
@@ -876,6 +944,33 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 'label'       => $args['label'],
                 'description' => $description,
                 'data'        => []
+            ], true);
+        }
+
+        /**
+         * Show the Clear / Notify / Ignore choice for what happens when other
+         * plugins change. The text under it follows the selected option.
+         * The behaviour itself is in FASTPIXEL_Backend_Cache::plugins_changed().
+         *
+         * @param array $args Settings API args (uses `label`).
+         * @return void
+         */
+        public function field_purge_on_plugin_update_cb($args)
+        {
+            $this->be_functions->print_horizontal_selector([
+                'field_name'         => 'fastpixel_purge_on_plugin_update',
+                'field_values'       => [
+                    'clear'  => esc_html__('Clear', 'fastpixel-website-accelerator'),
+                    'notify' => esc_html__('Notify', 'fastpixel-website-accelerator'),
+                    'ignore' => esc_html__('Ignore', 'fastpixel-website-accelerator')
+                ],
+                'selected'           => FASTPIXEL_Backend_Cache::get_instance()->get_plugin_update_mode(),
+                'label'              => $args['label'],
+                'value_descriptions' => [
+                    'clear'  => esc_html(FASTPIXEL_Backend_Cache::get_instance()->get_plugin_update_confirmations()['always_clear']['message']),
+                    'notify' => esc_html__('Notify the admin that the cache should be cleared. Most flexible, the cache will not be cleared needlessly and fewer requests will be sent by our servers.', 'fastpixel-website-accelerator'),
+                    'ignore' => esc_html__('Do not clear the cache when a plugin is updated. I will handle it myself.', 'fastpixel-website-accelerator')
+                ]
             ], true);
         }
 
@@ -912,6 +1007,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
             $this->functions->delete_option('fastpixel_expired_cleanup_days');
             $this->save_vary_cache_options();
             $this->save_mobile_cache_options();
+            $this->save_case_sensitive_urls_option();
             //speculation rules
             $sp_rules = isset($_POST['fastpixel_speculation_rules']) && 1 == sanitize_text_field($_POST['fastpixel_speculation_rules']) ? 1 : 0;
             $this->functions->update_option('fastpixel_speculation_rules', $sp_rules);
@@ -937,6 +1033,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 }
             }
             $this->functions->update_option('fastpixel_excluded_post_types', $excluded_post_types);
+            if (isset($_POST['fastpixel_purge_on_plugin_update']) && in_array($_POST['fastpixel_purge_on_plugin_update'], ['clear', 'notify', 'ignore'], true)) {
+                $this->functions->update_option('fastpixel_purge_on_plugin_update', sanitize_key($_POST['fastpixel_purge_on_plugin_update']));
+            }
             do_action('fastpixel/settings_tab/save_options');
             if (class_exists('FASTPIXEL\FASTPIXEL_Request')) {
                 FASTPIXEL_Request::get_instance()->probe_pageviews_status();
@@ -983,7 +1082,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 //checking if new value is string
                 if (is_string($new_values)) {
                     //making array of values from string
-                    $excludes = explode("\r\n", $new_values);
+                    $excludes = $this->functions->split_lines($new_values);
                     //deleting existing cache files for excludes
                     foreach($excludes as $exclude) {
                         $exclude_url = new FASTPIXEL_Url($home_url . $exclude);
@@ -1007,11 +1106,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Settings')) {
                 return;
             }
             //getting old value
-            $old_values = $this->functions->get_option('fastpixel_always_purge_urls');
+            $old_values = $this->functions->get_option('fastpixel_always_purge_urls', '/');
             //getting new(submitted) value
             $new_values = sanitize_textarea_field($_POST['fastpixel_always_purge_urls']);
             //comparing values and saving only when differs
-            if ($old_values != $new_values) {
+            if ($old_values !== $new_values) {
                 //updating value
                 $this->functions->update_option('fastpixel_always_purge_urls', sanitize_textarea_field($_POST['fastpixel_always_purge_urls']));
             }

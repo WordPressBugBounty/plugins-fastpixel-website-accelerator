@@ -214,7 +214,7 @@ final class Named_Page_Fragments {
             }
             $marker = $markers[(int) substr($comment->data, strlen($prefix))];
             if (!preg_match(
-                '/\A(fp-fragment(?:-widget)?):([a-zA-Z0-9_-]{1,64}):(start|end)(?::(fadein|clipping))?(?:\s+(fallback|dynamic))?\z/',
+                '/\A(fp-fragment(?:-widget)?):([a-zA-Z0-9_-]{1,64}):(start|end)(?::(fadein|clipping|wpforms-token))?(?:\s+(fallback|dynamic))?\z/',
                 $marker['text'], $match
             )) {
                 return new WP_Error('invalid_fragment_marker', 'Invalid fragment comment syntax.', ['status' => 422]);

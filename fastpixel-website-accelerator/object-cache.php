@@ -1269,6 +1269,8 @@ if (!class_exists('WP_Object_Cache')) {
         /**
          * Populates $network_prefix / $global_prefix / $blog_prefix based on the current
          * multisite context. Falls back to $table_prefix (or 'wp') on single-site.
+         * On multisite the constructor runs before the network is loaded, so it starts
+         * with network 1 and switch_to_blog() corrects it when WordPress re-inits the cache.
          *
          * @return void
          */
@@ -1287,7 +1289,8 @@ if (!class_exists('WP_Object_Cache')) {
             if (function_exists('is_multisite') && is_multisite()) {
                 // it's recommended for multisites spread across networks to use diferent namesapce for keys
                 $network_id = 1;
-                if (function_exists('get_current_network_id')) {
+                // get_current_network_id() calls get_network(), which isn't loaded yet on the first init and would fatal
+                if (function_exists('get_current_network_id') && function_exists('get_network')) {
                     $network_id = (int) get_current_network_id();
                 } elseif (isset($current_site->id)) {
                     $network_id = (int) $current_site->id;

@@ -189,6 +189,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
         private $url_path;
         /** @var bool When true, drop the query string entirely from cache keys. */
         protected $strip_params;
+        /** @var bool fastpixel_case_sensitive_urls option. */
+        protected $case_sensitive = false;
+        /** @var string|null Path with its case kept, only set when case-sensitive. */
+        private $cased_path;
 
         /**
          * @param int|string|null $url          Post ID (numeric → get_permalink),
@@ -210,6 +214,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
          */
         public function __construct($url = null, $strip_params = false) {
             $this->strip_params = $strip_params;
+            $this->case_sensitive = $this->is_case_sensitive();
             if (!empty($url) && is_numeric($url) && function_exists('get_permalink')) {
                 $this->original_url = get_permalink($url);
                 if ($this->debug) {
@@ -245,6 +250,9 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
             $this->port = isset($parts["port"]) ? $parts["port"] : null;
             $this->host = isset($parts["host"]) ? strtolower($parts["host"]) : null;
             $this->path = isset($parts["path"]) ? strtolower($parts["path"]) : "/";
+            if ($this->case_sensitive && isset($parts["path"])) {
+                $this->cased_path = $this->lowercase_percent_encoding($parts["path"]);
+            }
             $raw_query = isset($parts["query"]) ? $this->remove_tracking_params($parts["query"]) : null;
             if ($this->strip_params) {
                 $this->query = null;
@@ -328,14 +336,36 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
                 $proto . '://' . $functions->sanitize_text_field($this->get_request_host_name()) . '/' . $functions->sanitize_text_field(ltrim(!empty($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '', '/'))
             );
         }
+        /** @return bool fastpixel_case_sensitive_urls from config.json (off by default). */
+        protected function is_case_sensitive() {
+            if (!class_exists('FASTPIXEL\FASTPIXEL_Config_Model')) {
+                return false;
+            }
+            return (bool) FASTPIXEL_Config_Model::get_instance()->get_option('fastpixel_case_sensitive_urls');
+        }
+        /**
+         * Lowercases only percent-encoding hex, so '%C3%A4' and '%c3%a4' share one cache entry.
+         *
+         * @param string $path Raw path from parse_url().
+         * @return string
+         */
+        protected function lowercase_percent_encoding($path) {
+            return preg_replace_callback('/%[0-9A-Fa-f]{2}/', function ($matches) {
+                return strtolower($matches[0]);
+            }, (string) $path);
+        }
+        /** @return string Path used in the cache key and get_url(): cased when case-sensitive, else lowercased. */
+        protected function get_key_path() {
+            return $this->cased_path !== null ? $this->cased_path : $this->path;
+        }
         /** @return string Lowercased URL path component (defaults to '/'). */
         public function get_path()
         {
             return $this->path;
         }
-        /** @return string Lowercased cache-key path built by generate_path(); '' for an empty (unresolved) object. */
+        /** @return string Cache-key path built by generate_path(), lowercased unless case-sensitive; '' for an empty (unresolved) object. */
         public function get_url_path() {
-            return strtolower((string) $this->url_path);
+            return $this->case_sensitive ? (string) $this->url_path : strtolower((string) $this->url_path);
         }
         /**
          * Builds the filesystem-safe cache-key path: host + (port) + trimmed path + '/'
@@ -346,14 +376,14 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Url')) {
         private function generate_path() {
             $this->url_path = $this->host . 
             (!empty($this->port) ? $this->port : '') . 
-            (!empty($this->path) ? rtrim($this->path, '/') : '') . '/' . 
+            (!empty($this->get_key_path()) ? rtrim($this->get_key_path(), '/') : '') . '/' . 
             (!empty($this->query) ? '_' : '') . 
             (!empty($this->query) ? preg_replace('/[^a-zA-Z0-9]/', '_', $this->query) . '/' : '');
         }
         /** @return string Reassembled URL derived from current scheme/host/port/path/query. */
         public function get_url() {
             //temporary done dynamic url generation
-            return $this->scheme . '://' . $this->host . (!empty($this->port) ? $this->port : '') . $this->path . (!empty($this->query) ? '?' . $this->query : '');
+            return $this->scheme . '://' . $this->host . (!empty($this->port) ? ':' . $this->port : '') . $this->get_key_path() . (!empty($this->query) ? '?' . $this->query : '');
         }
         /** @return string|null Lowercased host. */
         public function get_host() {

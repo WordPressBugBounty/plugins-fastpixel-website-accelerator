@@ -561,7 +561,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Backend_Actions')) {
                 'host' => sanitize_text_field(wp_unslash($_POST['host'] ?? '')),
                 'port' => sanitize_text_field(wp_unslash($_POST['port'] ?? '')),
                 'username' => sanitize_text_field(wp_unslash($_POST['username'] ?? '')),
-                'password' => sanitize_text_field(wp_unslash($_POST['password'] ?? '')),
+                'password' => preg_replace('/[\x00-\x1F\x7F]/', '', wp_unslash($_POST['password'] ?? '')), //same as the object cache tab saves it
                 'dbid' => intval(wp_unslash($_POST['dbid'] ?? 0)),
                 'persistent' => isset($_POST['persistent']) && intval(wp_unslash($_POST['persistent'])) === 1,
             ];

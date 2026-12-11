@@ -70,6 +70,10 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
         protected $is_mobile = false;
         /** @var array<string,mixed> Body payload for the API call. */
         protected $request_data = []; //data that is used in request
+        /** @var string Purge reason for the request being sent, '' when it is not a purge. */
+        protected $purge_reason = '';
+        /** @var int Purges sent to the API during this PHP request. */
+        protected $purge_count = 0;
         /** @var array<string,string> HTTP request headers merged into wp_remote_post args. */
         protected $headers = [
             'Content-Type' => 'application/json'
@@ -272,6 +276,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
          * rebuilt with only the url (FP#11 fix), so no data
          * from a prior request on the singleton can leak in. Bypasses
          * {@see validate()} and posts through {@see do_request()} directly.
+         * Sends X-FastPixel-Purge-Reason (see get_purge_reason()).
          *
          * @return bool True on success.
          */
@@ -282,7 +287,79 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
             $this->reset_url = is_multisite() ? network_home_url() : home_url();
             // only the url: the endpoint rejects the enqueue fields with a 400
             $this->request_data = ['url' => $this->reset_url];
-            return $this->do_request();
+            $this->purge_reason = $this->get_purge_reason();
+            $result = $this->do_request();
+            $this->purge_reason = '';
+            return $result;
+        }
+
+        /**
+         * cache_request() for a purged page, sending why it was purged in X-FastPixel-Purge-Reason.
+         * Pass $reason from get_purge_reason() when re-caching many URLs at once; null computes it.
+         *
+         * @param string               $url       Absolute URL to re-cache.
+         * @param string|null          $reason    Purge reason, null to compute it here.
+         * @param array<string,string> $headers   Extra request headers, as for cache_request().
+         * @param bool                 $is_mobile As for cache_request().
+         * @return bool
+         */
+        public function purge_with_reason_request($url, $reason = null, $headers = [], $is_mobile = false): bool
+        {
+            $this->purge_reason = $reason === null ? $this->get_purge_reason() : (string) $reason;
+            $result = $this->cache_request($url, $headers, $is_mobile);
+            $this->purge_reason = '';
+            return $result;
+        }
+
+        /**
+         * Where the current purge came from: source, user, request action and path first, then
+         * third-party plugins/themes in the call stack, the outermost FastPixel calls and the running
+         * hooks. do_request() numbers it and cuts it to 256 characters, so the long chains go last.
+         *
+         * @return string
+         */
+        public function get_purge_reason(): string
+        {
+            global $wp_current_filter;
+            $action = isset($_REQUEST['action']) && is_string($_REQUEST['action']) ? sanitize_key($_REQUEST['action']) : '';
+            if (defined('WP_CLI') && WP_CLI) {
+                $from = 'cli';
+            } elseif (wp_doing_cron()) {
+                $from = 'cron';
+            } elseif (defined('REST_REQUEST') && REST_REQUEST) {
+                $from = 'rest';
+            } elseif (isset($_REQUEST['fastpixel-action']) || strpos($action, 'fastpixel') !== false) {
+                $from = 'manual';
+            } elseif (is_admin()) {
+                $from = 'admin';
+            } else {
+                $from = 'front';
+            }
+            $by = [];
+            $via = [];
+            foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                if (!empty($frame['file']) && preg_match('#/(?:plugins|mu-plugins|themes)/([^/]+)#', wp_normalize_path($frame['file']), $matches) && $matches[1] !== basename(FASTPIXEL_PLUGIN_DIR)) {
+                    $by[] = $matches[1];
+                }
+                if (!empty($frame['class']) && strpos($frame['class'], 'FASTPIXEL\\FASTPIXEL_') === 0 && $frame['class'] !== __CLASS__ && strpos($frame['function'], '{closure}') === false) {
+                    $via[] = str_replace('FASTPIXEL\\FASTPIXEL_', '', $frame['class']) . '::' . $frame['function'];
+                }
+            }
+            $uri = isset($_SERVER['REQUEST_URI']) ? (string) strtok($_SERVER['REQUEST_URI'], '?') : '';
+            $parts = [
+                'from'   => $from,
+                'user'   => get_current_user_id(),
+                'action' => $action,
+                'uri'    => substr($uri, 0, 128),
+                'by'     => implode(',', array_unique($by)),
+                'via'    => implode('>', array_slice(array_unique(array_reverse($via)), 0, 2)),
+                'hook'   => implode('>', array_unique((array) $wp_current_filter)),
+            ];
+            $reason = [];
+            foreach (array_filter($parts) as $key => $value) {
+                $reason[] = $key . '=' . $value;
+            }
+            return implode(';', $reason);
         }
 
 
@@ -325,6 +402,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Request')) {
                     $this->request_data['siteKey'] = $this->auth_key; //using post param
                 } else {
                     $args['headers']['Authorization'] = 'Basic ' . $this->auth_key; //using default authentication method
+                }
+                if ($this->purge_reason !== '') {
+                    //numbered per purge sent in this request, header safe: printable ascii only
+                    $this->purge_count++;
+                    $args['headers']['X-FastPixel-Purge-Reason'] = substr(preg_replace('/[^\x20-\x7E]/', '', 'n=' . $this->purge_count . ';' . $this->purge_reason), 0, 256);
                 }
                 $args['body'] = wp_json_encode($this->request_data); //adding body after adding siteKey
                 if ($this->debug_request) {

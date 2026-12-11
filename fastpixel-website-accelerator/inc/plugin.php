@@ -45,6 +45,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
             }
             //if the plugin version has changed, delete as soon as possible the advanced-cache.php file and regenerate it on init.
             add_action('plugins_loaded', [$this, 'maybe_cleanup_ac_file']);
+            add_action('plugins_loaded', [$this, 'maybe_add_homepage_to_purge_urls']);
             add_action('init', [$this, 'maybe_regenerate_ac_file']);
             add_action('fastpixel/objectcache/after_save', [$this, 'sync_object_cache_dropin'], 20, 1);
             add_action('wp_ajax_fastpixel_deactivate_plugin_feedback', [$this, 'feedback']);
@@ -135,6 +136,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
                     'fastpixel_speculation_rules'       => true,
                     'fastpixel_speculation_mode'        => 'prerender',
                     'fastpixel_speculation_eagerness'   => 'eager',
+                    'fastpixel_purge_on_plugin_update'  => 'notify', //existing sites keep 'clear'
                 ];
                 foreach($default_options as $option_name => $option_value) {
                     $this->functions->update_option($option_name, $option_value);
@@ -301,6 +303,24 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Plugin')) {
                 if ($ac_path && file_exists($ac_path)) {
                     wp_delete_file($ac_path);
                 }
+            }
+        }
+
+        /**
+         * plugins_loaded hook: on upgrade from 2.2.0 or older, where the homepage was purged on
+         * its own, prepends '/' to a saved Always Purge URL(s) list. Unsaved lists default to '/'.
+         *
+         * @return void
+         */
+        public function maybe_add_homepage_to_purge_urls()
+        {
+            $stored_version = $this->functions->get_option('fastpixel_plugin_version');
+            if ($stored_version === FASTPIXEL_VERSION || !version_compare((string) $stored_version, '2.2.0', '<=')) {
+                return;
+            }
+            $urls = $this->functions->get_option('fastpixel_always_purge_urls');
+            if ($urls !== false && !in_array('/', $this->functions->split_lines($urls), true)) {
+                $this->functions->update_option('fastpixel_always_purge_urls', trim("/\r\n" . $urls));
             }
         }
 

@@ -83,8 +83,11 @@ document.addEventListener("DOMContentLoaded", function() {
             e.stopImmediatePropagation();
         }
 
-        if (typeof window.chatbase === 'function') {
-            window.chatbase('open');
+        // The ShortPixel chat widget has no JS API: open it by clicking its bubble (only when closed).
+        var bubble = document.getElementById('kbcb-btn');
+        var chatFrame = document.getElementById('kbcb-frame');
+        if (bubble && !(chatFrame && chatFrame.classList.contains('kbcb-open'))) {
+            bubble.click();
         }
     });
 

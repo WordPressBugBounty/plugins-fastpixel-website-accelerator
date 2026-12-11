@@ -92,7 +92,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Global_Cache_Purge')) {
             }
             //exclusions are stored one per line
             $raw   = (string) FASTPIXEL_Functions::get_instance()->get_option('fastpixel_exclusions', '');
-            $lines = array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $raw)));
+            $lines = array_filter(array_map('trim', FASTPIXEL_Functions::get_instance()->split_lines($raw)));
             $this->send('/api/set-perma-cache-custom-rules', ['urls' => implode("\n", $lines)], 'custom-rules');
         }
 

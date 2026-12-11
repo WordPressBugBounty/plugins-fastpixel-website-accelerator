@@ -375,10 +375,11 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Object_Cache')) {
             $object_cache_enabled = $method !== 'disabled' ? 1 : 0;
             $this->functions->update_option('fastpixel_object_cache_enabled', $object_cache_enabled);
             $this->functions->update_option('fastpixel_object_cache_method', $method);
-            $this->functions->update_option('fastpixel_object_cache_host', sanitize_text_field($_POST['fastpixel_object_cache_host'] ?? ''));
-            $this->functions->update_option('fastpixel_object_cache_port', sanitize_text_field($_POST['fastpixel_object_cache_port'] ?? ''));
-            $this->functions->update_option('fastpixel_object_cache_username', sanitize_text_field($_POST['fastpixel_object_cache_username'] ?? ''));
-            $this->functions->update_option('fastpixel_object_cache_password', sanitize_text_field($_POST['fastpixel_object_cache_password'] ?? ''));
+            $this->functions->update_option('fastpixel_object_cache_host', sanitize_text_field(wp_unslash($_POST['fastpixel_object_cache_host'] ?? '')));
+            $this->functions->update_option('fastpixel_object_cache_port', sanitize_text_field(wp_unslash($_POST['fastpixel_object_cache_port'] ?? '')));
+            $this->functions->update_option('fastpixel_object_cache_username', sanitize_text_field(wp_unslash($_POST['fastpixel_object_cache_username'] ?? '')));
+            //passwords are kept as typed (sanitize_text_field would strip %xx and <...>), minus control characters
+            $this->functions->update_option('fastpixel_object_cache_password', preg_replace('/[\x00-\x1F\x7F]/', '', wp_unslash($_POST['fastpixel_object_cache_password'] ?? '')));
             $this->functions->update_option('fastpixel_object_cache_dbid', intval($_POST['fastpixel_object_cache_dbid'] ?? 0));
             $this->functions->update_option('fastpixel_object_cache_default_lifetime', intval($_POST['fastpixel_object_cache_default_lifetime'] ?? 360));
 

@@ -106,7 +106,8 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Diag_Test_Config')) {
                 'fastpixel_registered_params_custom' => '',
                 'fastpixel_vary_cache' => false,
                 'fastpixel_vary_cache_cookies' => '',
-                'fastpixel_mobile_cache' => false
+                'fastpixel_mobile_cache' => false,
+                'fastpixel_case_sensitive_urls' => false
             ];
             //these keep their new lines, every other list must lose them because config.json readers split on spaces
             $textarea_options = ['fastpixel_registered_params_custom', 'fastpixel_vary_cache_cookies', 'fastpixel_user_agent_exclusions'];

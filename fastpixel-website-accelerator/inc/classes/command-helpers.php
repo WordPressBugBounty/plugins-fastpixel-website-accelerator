@@ -28,7 +28,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Command_Helpers')) {
         public static function get_exclusion_lines()
         {
             $raw = (string) FASTPIXEL_Functions::get_instance()->get_option('fastpixel_exclusions', '');
-            $lines = preg_split('/\r\n|\r|\n/', stripslashes($raw));
+            $lines = FASTPIXEL_Functions::get_instance()->split_lines(stripslashes($raw));
             $result = [];
             if (is_array($lines)) {
                 foreach ($lines as $line) {

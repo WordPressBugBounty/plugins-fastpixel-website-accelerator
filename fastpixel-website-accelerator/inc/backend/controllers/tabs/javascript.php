@@ -265,7 +265,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Javascript')) {
         protected function get_legacy_javascript_exclusion_rules() {
             $rules = [];
             $js_excludes = $this->functions->get_option('fastpixel_javascript_excludes', '');
-            $js_excludes_array = preg_split('/\r\n|\r|\n/', $js_excludes);
+            $js_excludes_array = $this->functions->split_lines($js_excludes);
             foreach ($js_excludes_array as $entry) {
                 $entry = trim(stripslashes($entry));
                 if ($entry !== '') {
@@ -278,7 +278,7 @@ if (!class_exists('FASTPIXEL\FASTPIXEL_Tab_Javascript')) {
             }
 
             $js_excludes_regexp = $this->functions->get_option('fastpixel_javascript_excludes_regexp', '');
-            $js_excludes_regexp_array = preg_split('/\r\n|\r|\n/', $js_excludes_regexp);
+            $js_excludes_regexp_array = $this->functions->split_lines($js_excludes_regexp);
             foreach ($js_excludes_regexp_array as $regexp_exclude) {
                 $regexp_exclude = trim(stripslashes($regexp_exclude));
                 if ($regexp_exclude !== '') {

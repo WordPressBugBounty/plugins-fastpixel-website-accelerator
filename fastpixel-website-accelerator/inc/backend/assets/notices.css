@@ -112,6 +112,11 @@ body.wp-admin {
     color: inherit;
 }
 
+/* "A plugin or theme was updated" notice: space between the text and its buttons */
+.notice.fastpixel-wp-notice[data-fastpixel-notice-id="plugin-update-purge"] .fastpixel-notification__message a.button {
+    margin-top: 10px;
+}
+
 .notice.fastpixel-wp-notice p {
     margin: 0;
     padding: 0;
@@ -546,4 +551,40 @@ body.wp-admin {
     .fastpixel-notification__message .plugin-deactivation-btn {
         margin: 8px 0 0;
     }
+}
+
+/* Plugin update notice confirmation. */
+.fastpixel-confirm-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.45);
+}
+
+.fastpixel-confirm-dialog {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 480px;
+    padding: 20px 24px;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 -4px 0 0 var(--fastpixel-notice-accent), 0 10px 30px rgba(0, 0, 0, 0.2);
+    color: var(--fastpixel-notice-text);
+}
+
+.fastpixel-confirm-dialog__body p {
+    margin: 0 0 12px;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.fastpixel-confirm-dialog__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
 }
